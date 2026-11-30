@@ -973,6 +973,12 @@ def build(args, api) -> dict:
     manifest["required_merge_views"] = merge_parent_coverage.required(effective, native["merge_commits"],
         {entry["path"] for entry in final["files"] if entry["kind"] == "blob"})
     manifest["context_complete"] = not manifest["context_gaps"]
+    import review_dependencies
+    import review_policy
+
+    manifest["dependency_no_fetch"] = args.no_fetch
+    manifest["dependency_candidates"] = review_dependencies.candidates(context, manifest, api)
+    review_policy.capture(context, manifest)
     manifest["capture_completed_at"] = datetime.now(timezone.utc).isoformat()
     save(context, manifest)
     return manifest

@@ -5,6 +5,7 @@ import copy
 from unittest import mock
 
 from tests.fixtures import ReviewFixture, api, workspace, workspace_report
+from tests.support import run_git as git
 
 
 class VerificationCacheTests(ReviewFixture):
@@ -130,6 +131,34 @@ class VerificationCacheTests(ReviewFixture):
         (context / "alternate-objects").rmdir()
         with self.assertRaisesRegex(ValueError, "storage is missing"):
             cache.read(seed, "head", "app.py")
+
+    def test_shared_dependency_citations_validate_each_fixed_source_line_count(self):
+        path = "gradle.lockfile"
+        old_lock = "".join(f"org.demo:leaf-{index}:1.0=runtimeClasspath\n" for index in range(3))
+        new_lock = "# Updated dependencies\n" + old_lock.replace(":1.0=", ":2.0=")
+        repo = self.make_repo("locks", {path: old_lock})
+        git(repo, "switch", "-c", "feature")
+        self.commit(new_lock, path, repository=repo)
+        context, manifest = self.capture("--no-fetch", workspace_root=repo, project=repo)
+        seed = workspace.repository(manifest, manifest["selected_repo"])
+        draft = self.draft(context, manifest)
+        citations = [
+            {"repo": seed["id"], "source": source, "ref": seed["sources"][source]["ref"],
+             "path": path, "line_start": row, "line_end": row}
+            for source, row in (("base", 3), ("merge-preview", 4))
+        ]
+        candidates = manifest["dependency_candidates"]
+        self.assertEqual(3, len(candidates))
+        draft["dependency_reviews"] = [
+            {"candidate_id": row["id"], "status": "reviewed", "method": "local",
+             "reason": "已核對固定版本。", "evidence": copy.deepcopy(citations)}
+            for row in candidates
+        ]
+        self.assertTrue(workspace_report.validate(draft, manifest, context)["review_complete"])
+
+        draft["dependency_reviews"][-1]["evidence"][0]["line_end"] = 4
+        with self.assertRaisesRegex(workspace_report.DraftValidationError, "outside the frozen file"):
+            workspace_report.validate(draft, manifest, context)
 
     def test_changed_entry_or_unsafe_path_cannot_reuse_cached_bytes(self):
         context, manifest = self.capture()

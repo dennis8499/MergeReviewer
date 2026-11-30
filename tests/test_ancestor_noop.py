@@ -317,6 +317,15 @@ class AncestorNoopTests(ReviewFixture):
     def test_legacy_v3_keeps_base_preview_coverage(self):
         self.ancestor_with_base_changes()
         context, manifest = self.capture_policy()
+        from review_session import OWNER_FILE
+
+        # Emulate a source captured before dependency review inputs were saved.
+        for name in ("review_policy", "dependency_candidates", "dependency_no_fetch"):
+            manifest.pop(name)
+        marker = context / OWNER_FILE
+        owner = json.loads(marker.read_text(encoding="utf-8"))
+        owner.pop("review_inputs_sha256")
+        marker.write_text(json.dumps(owner), encoding="utf-8")
         manifest.pop("coverage_policy")
         manifest["required_coverage"] = workspace.required_coverage(manifest)
         workspace.save(context, manifest)

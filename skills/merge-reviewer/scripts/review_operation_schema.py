@@ -41,6 +41,7 @@ def author_update_schema():
                      "note": "Empty fixed files omit both line bounds (or use null); nonempty finding evidence still needs actual read bounds."}
     citation = {"oneOf": [compact_citation, full_citation]}
     evidence = {"type": "array", "items": citation}
+    version = {"type": ["string", "null"], "minLength": 1}
     properties = {
         "coverage": {"change_id": text, "status": {"enum": ["reviewed", "metadata-only", "not-reviewed"]},
                      "reason": text, "evidence": evidence, "impact_ids": texts},
@@ -58,6 +59,18 @@ def author_update_schema():
                        "evidence_summary", "engineering_fix", "recommendation")},
                      "priority": {"enum": list(PRIORITIES)}, "owner": {"enum": sorted(OWNERS)},
                      "scenario_source": {"enum": ["code-derived", "reproduced"]}, "evidence": evidence},
+        "dependency_reviews": {
+            "candidate_id": text, "status": {"enum": ["reviewed", "unchanged", "pending"]},
+            "reason": text, "method": {"enum": ["local", "upstream"]}, "evidence": evidence,
+            "before_version": version, "after_version": version, "upstream_urls": texts,
+            "package_changes": {"type": "array",
+                                "description": "Reviewed file candidates require package details. For other rows omit or use [].",
+                                "items": {"type": "object", "required": ["package", "reason"], "anyOf": [
+                                    {"required": ["before_version"], "properties": {"before_version": text}},
+                                    {"required": ["after_version"], "properties": {"after_version": text}}],
+                                          "properties": {
+                "package": text, "reason": text, "before_version": version, "after_version": version}}},
+        },
     }
     updates = {field: {"type": "array", "merge_key": key, "items": {"type": "object", "required": [key],
                "properties": properties[field]}} for field, key in author.ROW_KEYS.items()}
@@ -72,7 +85,8 @@ def author_update_schema():
                         "id": {"type": "string", "pattern": "^Q-[0-9]{3,}$",
                                "description": "Sequential IDs in array order: Q-001, Q-002, ..."},
                        "owner": {"enum": sorted(OWNERS)},
-                       "related_changes": {"type": "array", "items": {"oneOf": [text, location]}}, "evidence": evidence}}}
+                        "related_changes": {"type": "array", "items": {"oneOf": [text, location]}},
+                        "dependency_candidate_id": text, "evidence": evidence}}}
     updates["summary"] = text
     return {"type": "object", "additionalProperties": False, "properties": updates,
             "note": "Keyed rows merge into existing rows; new rows still require complete semantic validation. Lists replace the saved list. Prefer compact findings (scenario, explanation, fix); expanded fields remain accepted but must agree. Citations use completed read IDs or full fixed-source anchors and actual returned line ranges."}

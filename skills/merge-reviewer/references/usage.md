@@ -256,6 +256,8 @@ $summary.extension_enabled
 
 成功回傳 `merge-reviewer-workspace-summary/v1`，包含系統暫存證據目錄、唯一受審儲存庫、固定來源索引、必要覆蓋及缺口；完整 v3 manifest 留在 `$contextDir/manifest.json`。多儲存庫時把 `--workspace` 改為容器，或提供 `--workspace-file`，三個審查輸入相同。需要完整 JSON 的既有整合可省略 `--summary`。
 
+開始審查前，讀取摘要 `review_policy.artifact` 所指的 `$contextDir/views/<artifact>.json` 中的 `rules`。按 `dependency_candidates` 與 `dependency_no_fetch` 完成套件查核，將結果寫入 v3 草稿的 `dependency_reviews`。發布時會重驗固定來源的套件候選與草稿證據。[套件查核](dependency-review.md)
+
 已知的固定讀取及搜尋可用 `review_workspace.py batch-read`／`batch-search --requests-file`，以 context 內的 JSON 陣列減少工具往返；請求與回傳格式見[批次操作](workspace-review.md#批次固定讀取與搜尋)。共用 manifest 的搜尋及契約註冊依序執行；新發現的延伸契約分輪追查。
 
 讓 Codex 依 [v3 結果契約](workspace-review.md) 閱讀固定來源，完成真實審查並寫入 `$contextDir/draft.json`。不能以輔助程式成功訊息取代此步，也不能預填「沒有問題」當作完成。
@@ -267,7 +269,7 @@ python "$skillDir/scripts/review_report.py" `
     --context-dir "$contextDir" --result "$contextDir/draft.json"
 ~~~
 
-發布器標準輸出只回傳 Markdown 報告的完整路徑。證據與草稿的 JSON 僅供內部證據驗證，發布成功或失敗都清理本次工作階段建立並由工具識別的證據目錄；失敗需重新準備並審查。
+發布器標準輸出回傳 Markdown 報告的完整路徑。預設在發布後清理本次受管理的證據目錄。需要在同一工作階段修正草稿時，使用 `--retain-on-validation-error`。收到 exit 3 和草稿欄位診斷後，可修改草稿再發布。
 
 提前中止且尚未發布時：
 

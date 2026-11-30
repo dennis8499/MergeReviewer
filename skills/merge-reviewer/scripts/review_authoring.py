@@ -26,6 +26,7 @@ def expand(draft, manifest, context):
     result["report_layout"] = "engineering-review/v1"
     changes = {row["id"]: row["root"] for row in contract_boundary.changes(manifest)}
     errors = []
+    reads = {}
 
     def fail(message, pointer, **details):
         errors.append({"code": "authoring.compact-" + details.pop("kind"),
@@ -57,15 +58,21 @@ def expand(draft, manifest, context):
                  available_read_count=len(available),
                  hint="Use a completed read operation ID, rather than an artifact hash or search ID.")
             return item
-        value = review_runtime.load_view(context, checkpoint["artifact"])
+        artifact = checkpoint["artifact"]
+        if not isinstance(artifact, str) or artifact not in reads:
+            value = review_runtime.load_view(context, artifact)
+            lines = value.get("lines") if isinstance(value, dict) else None
+            available = ({line["line"] for line in lines
+                          if isinstance(line, dict) and type(line.get("line")) is int}
+                         if isinstance(lines, list) else None)
+            reads[artifact] = value, available
+        value, available = reads[artifact]
         first, last = item["line_start"], item["line_end"]
         if (type(first) is not int or type(last) is not int or first < 1 or first > last
-                or not isinstance(value, dict) or not isinstance(value.get("lines"), list)):
+                or available is None):
             fail("compact citation has an invalid line interval", pointer,
                  kind="citation-interval", read_id=identifier)
             return item
-        available = {line.get("line") for line in value["lines"]
-                     if isinstance(line, dict) and type(line.get("line")) is int}
         if last - first + 1 > len(available) or any(line not in available for line in range(first, last + 1)):
             ranges = []
             for line in sorted(available):
@@ -86,7 +93,7 @@ def expand(draft, manifest, context):
                 "line_start": first, "line_end": last}
 
     for field in ("coverage", "impact_coverage", "boundary_reviews", "merge_parent_review",
-                  "findings", "pending_confirmations"):
+                  "findings", "pending_confirmations", "dependency_reviews"):
         rows = result.get(field, [])
         if not isinstance(rows, list):
             continue  # The common validator reports the ordinary shape error.

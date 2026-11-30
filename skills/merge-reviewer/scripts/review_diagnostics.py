@@ -6,8 +6,10 @@ import copy
 import contract_boundary as boundary
 from review_validation import (contract_anchor_sources, contract_has_impact_anchor,
                                coverage_impact_errors, coverage_reason, completion_preview,
+                               blob_line_count_key, dependency_evidence_matches, dependency_review_status,
+                               required_dependency_locations,
                                evidence_within_involved_repos, finding_evidence_errors,
-                               fixed_line_count_key, line_interval_valid, pending_confirmation_errors,
+                               line_interval_valid, pending_confirmation_errors,
                                repo_disposition_error)
 
 FIELDS = ("operation_scenario", "technical_trigger", "technical_explanation", "impact_scope", "engineering_fix")
@@ -94,9 +96,31 @@ def inspect(draft, manifest, *, line_counts=None):
                   for row in boundary.changes(manifest)}
     outcomes = {row.get("change_id"): row.get("outcome") for row in rows(draft, "boundary_reviews")}
     seen = set()
+    positions, blobs, source_keys = {}, {}, {}
+    line_counts = line_counts or {}
 
     def row_path(field, row):
-        return "draft." + field + "[" + str(next(index for index, item in enumerate(draft[field]) if item is row)) + "]"
+        if field not in positions:
+            indices = positions[field] = {}
+            for index, item in enumerate(draft[field]):
+                indices.setdefault(id(item), index)
+        return f"draft.{field}[{positions[field][id(row)]}]"
+
+    def blob_at(source, path):
+        if not source:
+            return None
+        identity = id(source)
+        if identity not in blobs:
+            entries = blobs[identity] = {}
+            for entry in source.get("files", []):
+                if entry.get("kind") == "blob":
+                    entries.setdefault(entry.get("path"), entry)
+        return blobs[identity].get(path)
+
+    def cached_source_key(key, source, blob):
+        if key not in source_keys:
+            source_keys[key] = blob_line_count_key(key[0], key[1], source["ref"], key[2], blob.get("blob_sha"))
+        return source_keys[key]
 
     def evidence(items, path, *, indexed=True):
         keys = []
@@ -114,18 +138,20 @@ def inspect(draft, manifest, *, line_counts=None):
             source = repo.get("sources", {}).get(item.get("source"), {})
             fixed = need(bool(source) and item.get("ref") == source.get("ref"), place,
                          "evidence needs its fixed Repo/source/ref")
-            blob = need(any(entry.get("path") == item.get("path") and entry.get("kind") == "blob"
-                            for entry in source.get("files", [])), place,
-                        "evidence path is not a captured blob")
+            blob = blob_at(source, item["path"])
+            need(blob is not None, place, "evidence path is not a captured blob")
             start, end = item.get("line_start"), item.get("line_end")
             interval = need(start is None and end is None or line_interval_valid(start, end),
                             place, "invalid line interval; upper bound is checked at finish")
-            count = (line_counts or {}).get(fixed_line_count_key(manifest, item)) if fixed and blob else None
-            if interval and start is not None and type(count) is int:
-                interval = need(line_interval_valid(start, end, count), place,
-                                "evidence line interval is outside the frozen file")
-            if fixed and blob and interval:
-                keys.append((item.get("repo"), item.get("source"), item.get("path")))
+            key = (item["repo"], item["source"], item["path"])
+            if not (fixed and blob and interval):
+                continue
+            if start is not None and line_counts:
+                count = line_counts.get(cached_source_key(key, source, blob))
+                if type(count) is int and not need(line_interval_valid(start, end, count), place,
+                                                   "evidence line interval is outside the frozen file"):
+                    continue
+            keys.append(key)
         return keys
 
     reviewed_anchors = set()
@@ -147,7 +173,7 @@ def inspect(draft, manifest, *, line_counts=None):
             keys = evidence(row.get("evidence", []), place + ".evidence")
             try:
                 from workspace_report import allowed_sources
-                sources = allowed_sources(repos.get(key[0], {}), key)
+                sources = allowed_sources(repos.get(key[0], {}), key, blob_at=blob_at)
             except (KeyError, TypeError):
                 sources = set()
             matches = [item for item in keys if item[0] == key[0] and item[2] == key[2] and item[1] in sources]
@@ -226,7 +252,8 @@ def inspect(draft, manifest, *, line_counts=None):
                 repo = repos.get(root.get("repo"), {})
                 anchor = contract.get("evidence", {})
                 try:
-                    valid_sources = contract_anchor_sources(repo, (root.get("repo"), root.get("source"), root.get("path")))
+                    valid_sources = contract_anchor_sources(
+                        repo, (root.get("repo"), root.get("source"), root.get("path")), blob_at=blob_at)
                 except (KeyError, TypeError):
                     valid_sources = set()
                 need(isinstance(anchor, dict) and anchor.get("repo") == root.get("repo")
@@ -362,7 +389,7 @@ def inspect(draft, manifest, *, line_counts=None):
         for message in finding_evidence_errors(keys, reviewed_anchors, involved):
             add(place + ".evidence", message)
     pending = draft.get("pending_confirmations", [])
-    for path, message in pending_confirmation_errors(pending, expected):
+    for path, message in pending_confirmation_errors(pending, expected | required_dependency_locations(manifest)):
         add(path, message)
     for index, row in enumerate(pending if isinstance(pending, list) else []):
         if not isinstance(row, dict):
@@ -371,6 +398,20 @@ def inspect(draft, manifest, *, line_counts=None):
         keys = evidence(row.get("evidence", []), place + ".evidence")
         need(evidence_within_involved_repos(keys, involved), place + ".evidence",
              "pending evidence cannot expand excluded Repos")
+    dependency_errors, dependency_gaps, dependency_rows = dependency_review_status(draft, manifest)
+    for path, message in dependency_errors:
+        add(path, message)
+    gaps.extend(dependency_gaps)
+    for candidate in manifest.get("dependency_candidates", []):
+        row = dependency_rows.get(candidate["id"])
+        if row is None:
+            continue
+        place = row_path("dependency_reviews", row) + ".evidence"
+        keys = evidence(row.get("evidence", []), place)
+        need(evidence_within_involved_repos(keys, involved), place, "dependency evidence cannot expand excluded Repos")
+        if row.get("status") in ("reviewed", "unchanged"):
+            need(dependency_evidence_matches(keys, candidate, manifest["selected_repo"]), place,
+                 "dependency evidence needs a changed dependency path and its fixed comparison source")
     for row in rows(draft, "next_steps"):
         place = row_path("next_steps", row)
         need(row.get("owner") in ("開發", "維運設定", "QA"), place + ".owner", "invalid owner")

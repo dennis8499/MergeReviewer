@@ -36,6 +36,8 @@
     "manifest_write_recovery": true,
     "publication_readiness": true,
     "hunk_initial_reads": true,
-    "paging_apply": true
+    "paging_apply": true,
+    "review_policy": true,
+    "dependency_reviews": true
   }
 }

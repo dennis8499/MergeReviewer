@@ -17,7 +17,7 @@ metadata:
 
 由執行本 Skill 的 agent 依 Codex Code Review 準則判斷本次引入的可修正問題及 P0–P3；helper 準備固定證據、驗證覆蓋及發布。helper 成功不代表語意審查完成。正常啟動無條件破壞整批持久資料的 P0 例子及條件性影響的 P1 邊界，見[審查規則](references/review-rules.md)。
 
-開始時讀[審查規則](references/review-rules.md)，使用 start 回傳的固定索引與草稿。操作或續讀 artifact 查[操作範例](references/session-workflow.md)；多 Repo 判定前讀[契約邊界](references/contract-boundaries.md)；填精簡草稿才讀[草稿格式](references/authoring.md)，舊草稿才讀[v3 契約](references/workspace-review.md)。撰寫報告時遵循[報告風格](references/report-style.md)；只有使用者明確要求或選取 output-style，才載入該 Skill 與本次必要參考，必要報告欄位與證據契約仍保留。適用的 `AGENTS.md` 以固定內容為準。
+使用 `start` 回傳的固定索引與草稿。開始或恢復語意審查前讀本次固定的審查規則。`start` 若有 `review_policy`，沿用同一 request，以 `view --artifact` 指定其 `artifact`，續讀 `/rules`。舊請求讀[審查規則](references/review-rules.md)。操作或續讀 artifact 查[操作範例](references/session-workflow.md)；多 Repo 判定前讀[契約邊界](references/contract-boundaries.md)；填精簡草稿才讀[草稿格式](references/authoring.md)，舊草稿才讀[v3 契約](references/workspace-review.md)。撰寫報告時遵循[報告風格](references/report-style.md)；只有使用者明確要求或選取 output-style，才載入該 Skill 與本次必要參考，必要報告欄位與證據契約仍保留。適用的 `AGENTS.md` 以固定內容為準。
 
 三項必填：恰一個 Repo 名稱或路徑、基礎分支、比較分支。缺漏或有歧義時補齊後才開始；分支使用本機名稱或明確含遠端的名稱，例如 `origin/main`。只接受已提交分支；tag、commit、HEAD、Stage、quick、多起點及 MR task 不屬此入口。工作區以使用者宣告根目錄及實際 `.code-workspace` 為界。
 
@@ -56,7 +56,7 @@ python "<skill-dir>/scripts/review_session.py" step --runtime-root "<runtime>" -
 
 首輪將啟動指南的讀取檔原樣交給 step。讀取固定差異、適用的 `AGENTS.md` 與各版本的內容。只有區段證據時，依呼叫鏈補讀完整語意所需的內容。必要 parent 核對與有效變更路徑相交的差異及最終內容。後續每輪合併固定讀取、契約註冊及搜尋，各操作給唯一 ID，先登錄父契約。
 
-遇到可能改變相依套件或版本的宣告、來源設定或鎖定檔差異時，先讀[套件版本查核](references/dependency-review.md)。將每項適用的開源套件異動查證完畢，或把確實受阻的項目寫入 `pending_confirmations`，再把對應路徑標記為 `reviewed`。
+有未結案的 `dependency_candidates` 或有相依宣告、來源設定或鎖定檔的差異時，讀[套件版本查核](references/dependency-review.md)。從完整 `start` 回應或保存的 `start_ref` 讀取候選清單。逐項完成查核結論或以同一候選 ID 保存待人工確認。將結果和固定證據寫入 `dependency_reviews`，再標記對應路徑已審。舊版沒有候選清單時依固定差異逐項查核。
 
 逐一判斷 `required_coverage`、`required_merge_views`，讀取基礎版本、最終內容及必要 parent。每完成一條功能／契約鏈，就把判斷、固定證據引用與未完成項寫入草稿；恢復時由 `status` 的 `remaining` 接續未完成項。二進位讀取會回傳大小與 hash、但不提供文字；無法可靠解碼的文字會標示 `lossy=true`，兩者都不能當成已讀懂。刪除 API／欄位但檔案保留時，舊符號錨定本次比較左側的實際刪除行，最終內容仍須覆蓋；來源與影響節點範例見[操作範例](references/session-workflow.md#刪除契約與影響圖)。改名及 submodule 也需明確判定。`ancestor-noop/v1` 的空集合依 helper 推導。
 

@@ -11,7 +11,8 @@ import review_coordinator as coordination
 import review_checkpoint
 
 ROW_KEYS = {"coverage": "change_id", "boundary_reviews": "change_id", "merge_parent_review": "id",
-            "repository_coverage": "repo", "impact_coverage": "id", "findings": "id"}
+            "repository_coverage": "repo", "impact_coverage": "id", "findings": "id",
+            "dependency_reviews": "candidate_id"}
 TEXT_LISTS = {"pending_confirmations", "next_steps", "tests_executed", "tests_not_executed", "limitations", "scope_notes"}
 
 
@@ -33,7 +34,8 @@ def draft_candidate(draft, updates):
             require(isinstance(values, list) and all(isinstance(row, dict) and isinstance(row.get(key), str)
                     and row[key] for row in values), field + " needs rows with " + key)
             require(len({row[key] for row in values}) == len(values), "duplicate author row ID")
-            rows = {row[key]: row for row in candidate[field]}
+            current = candidate.get(field, []) if field == "dependency_reviews" else candidate[field]
+            rows = {row[key]: row for row in current}
             for row in values:
                 rows[row[key]] = {**rows.get(row[key], {}), **row}
             candidate[field] = list(rows.values())

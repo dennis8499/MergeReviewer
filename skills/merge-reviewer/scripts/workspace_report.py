@@ -14,7 +14,11 @@ import time
 import merge_parent_coverage
 import contract_boundary
 import report_publication
-from review_validation import (OWNERS, comparison_left_sources, contract_has_impact_anchor,
+import review_dependencies
+import review_policy
+from review_validation import (OWNERS, captured_blob, comparison_left_sources, contract_has_impact_anchor,
+                               dependency_evidence_matches, dependency_review_status,
+                               fixed_dependency_version, required_dependency_locations,
                                coverage_impact_errors, coverage_reason, completion_preview,
                                evidence_within_involved_repos, finding_evidence_errors, pending_confirmation_errors,
                                line_interval_valid, repo_disposition_error)
@@ -139,14 +143,14 @@ def location(item):
     return item.get("repo"), item.get("source"), item.get("path")
 
 
-def allowed_sources(repo, key):
+def allowed_sources(repo, key, *, blob_at=captured_blob):
     source, path = key[1:]
     current = repo["sources"].get(source, {})
-    if any(f["path"] == path and f["kind"] == "blob" for f in current.get("files", [])):
+    if blob_at(current, path) is not None:
         return {source}
     # Deletions must be anchored in the actual left side of the comparison:
     # diff_base for a branch change, or head for a merge-preview change.
-    return comparison_left_sources(repo, key)
+    return comparison_left_sources(repo, key, blob_at=blob_at)
 
 
 def validate(draft: dict, manifest: dict, context: Path, *, timeout=180.0) -> dict:
@@ -154,6 +158,7 @@ def validate(draft: dict, manifest: dict, context: Path, *, timeout=180.0) -> di
     import review_authoring
     from review_session import validate_session
     context = validate_session(context)
+    review_policy.require_supported_evidence(manifest)
     token = api.GIT_TIMEOUT_SECONDS.set(api.positive_timeout(str(timeout)))
     try:
         try:
@@ -279,6 +284,7 @@ def validate_captured_evidence(manifest: dict, context: Path, *, timeout=180.0):
     import git_review_context as api
     from review_session import validate_session
     context = validate_session(context)
+    review_policy.require_supported_evidence(manifest)
     token = api.GIT_TIMEOUT_SECONDS.set(api.positive_timeout(str(timeout)))
     try:
         require(manifest.get("schema") == CONTEXT, "workspace context v3 is required")
@@ -352,6 +358,8 @@ def validate_captured_evidence(manifest: dict, context: Path, *, timeout=180.0):
                     api.run_git(git_repo, ["verify-pack", str(index)], env=environment)
                 instructions(context, manifest, repo["id"], None, api, cache=source_cache)
             progress.advance("repositories")
+        review_policy.verify(context, manifest)
+        review_dependencies.verify(context, manifest, api, cache=source_cache)
         prefix = {**manifest, "changed_contracts": []}
         contracts = {}
         for contract in manifest.get("changed_contracts", []):
@@ -447,6 +455,8 @@ def _validate(draft, manifest, context, api):
             progress.advance("repositories")
     validate_coverage_policy(manifest, context, api)
     require(manifest.get("required_coverage") == required_coverage(manifest), "changed-path contract differs from captured changes")
+    review_policy.verify(context, manifest)
+    review_dependencies.verify(context, manifest, api, cache=source_cache)
     expected = {location(c) for c in manifest["required_coverage"]}
     contracts = {}
     contract_manifest = {**manifest, "changed_contracts": []}
@@ -457,6 +467,7 @@ def _validate(draft, manifest, context, api):
         contract_manifest["changed_contracts"].append(contract)
         progress.advance("contracts")
     verified = set()
+    line_counts = {}
 
     def evidence(e):
         draft_require(isinstance(e, dict) and e.get("repo") in repos, "evidence must name a captured Repo ID")
@@ -476,9 +487,10 @@ def _validate(draft, manifest, context, api):
         key = location(e)
         raw = source_cache.read(repo, name, path)
         start, end = e.get("line_start"), e.get("line_end")
-        draft_require((start is None and end is None) or
-                line_interval_valid(start, end, len(raw.splitlines())),
-                "evidence line interval is outside the frozen file")
+        if start is not None or end is not None:
+            if key not in line_counts:
+                line_counts[key] = len(raw.splitlines())
+            draft_require(line_interval_valid(start, end, line_counts[key]), "evidence line interval is outside the frozen file")
         return key
 
     def evidence_list(row, required=True):
@@ -688,11 +700,25 @@ def _validate(draft, manifest, context, api):
         dispositions[repo_id] = row
     draft_require(set(dispositions) == set(repos), "every candidate Repo needs an explicit disposition")
 
-    for path, message in pending_confirmation_errors(draft["pending_confirmations"], expected):
+    for path, message in pending_confirmation_errors(draft["pending_confirmations"],
+                                                     expected | required_dependency_locations(manifest)):
         draft_require(False, f"{path}: {message}")
     for item in draft["pending_confirmations"]:
         keys = evidence_list(item, required=False)
         draft_require(evidence_within_involved_repos(keys, involved), "pending evidence cannot expand excluded Repos")
+
+    dependency_errors, dependency_gaps, dependency_rows = dependency_review_status(draft, manifest)
+    for path, message in dependency_errors:
+        draft_require(False, f"{path}: {message}")
+    for candidate in manifest.get("dependency_candidates", []):
+        row = dependency_rows.get(candidate["id"])
+        if row is None:
+            continue
+        keys = evidence_list(row, required=row.get("status") != "pending")
+        draft_require(evidence_within_involved_repos(keys, involved), "dependency evidence cannot expand excluded Repos")
+        if row.get("status") != "pending":
+            draft_require(dependency_evidence_matches(keys, candidate, selected),
+                          "dependency evidence needs a changed dependency path and its fixed comparison source")
 
     findings = []
     fingerprints, last_priority = set(), -1
@@ -735,12 +761,17 @@ def _validate(draft, manifest, context, api):
                              selected_lines is not None and selected_lines.decode("utf-8", errors="replace").encode("utf-8") != selected_lines})
         findings.append({**finding, "evidence": excerpts})
     counts = {p: sum(f["priority"] == p for f in draft["findings"]) for p in PRIORITIES}
-    preview = completion_preview(draft, manifest, gaps, complete_gaps=True)
+    preview = completion_preview(draft, manifest, [*gaps, *dependency_gaps], complete_gaps=True)
     outcome = preview["expected_outcome"]
+    remaining_dependencies = None
+    if "dependency_candidates" in manifest:
+        remaining_dependencies = [{"id": gap["id"], "reason": gap["reason"]} for gap in dependency_gaps]
     progress.emit("complete", force=True)
     return {**draft, **outcome, "coverage": list(coverage.values()), "findings": findings,
             "priority_counts": counts,
-            "limitations": list(dict.fromkeys(gaps)), "scope": manifest["scope"], "target": manifest["target"],
+            "remaining_dependencies": remaining_dependencies,
+            "limitations": list(dict.fromkeys([*gaps, *(gap["reason"] for gap in dependency_gaps)])),
+            "scope": manifest["scope"], "target": manifest["target"],
             "involved_repos": sorted(involved), "versions": [{"repo": r["id"], "path": r["path"],
                  "sources": {k: v["ref"] for k, v in r["sources"].items()}} for r in repos.values()],
             "searches": manifest["searches"],
@@ -801,6 +832,9 @@ def render(result, manifest):
 
     def cell(value):
         return redact(value).replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+
+    def dependency_label(candidate):
+        return mark(candidate.get("package") or "、".join(candidate["paths"]))
 
     def optional(finding, field):
         return finding.get(field) or "未提供"
@@ -931,16 +965,24 @@ def render(result, manifest):
     lines.extend(f"- 檢查缺口：{gap}" for gap in result["limitations"])
     lines.extend(f"- 範圍說明：{note}" for note in result.get("scope_notes", []))
     lines.append("")
+    candidates = {candidate["id"]: candidate for candidate in manifest.get("dependency_candidates", [])}
+    dependency_questions = {}
     if result.get("pending_confirmations"):
         lines.extend(["### 待人工確認", "",
                       f"共 {result['pending_confirmation_count']} 項，未列為已確認問題或計入 P0–P3；完成核對前不視為通過。", ""])
         for item in result["pending_confirmations"]:
             changes = "、".join(repository(manifest, row["repo"])["name"] + "/" + row["path"]
                                for row in item["related_changes"])
+            if candidate := candidates.get(item.get("dependency_candidate_id")):
+                dependency_questions[candidate["id"]] = item["id"]
+                lines.extend([f'<a id="pending-{item["id"]}"></a>', ""])
             lines.extend([f"### {item['id']}｜{item['title']}", "",
                           f"- 關聯變更：{changes}", f"- 待確認原因：{item['reason']}",
                           f"- 缺少證據：{item['missing_evidence']}",
                           f"- 確認方式：{item['verification']}（{item['owner']}）"])
+            if candidate:
+                identifier = candidate["id"]
+                lines.append(f"- 套件候選：[{identifier}](#dependency-{identifier}) {dependency_label(candidate)}")
             for entry in item.get("evidence", []):
                 name = repository(manifest, entry["repo"])["name"]
                 span = f":{entry['line_start']}–{entry['line_end']}" if entry.get("line_start") is not None else ""
@@ -958,6 +1000,40 @@ def render(result, manifest):
         lines.append("無額外下一步。")
     lines.extend(["", "## 技術審查紀錄（工程師參考）" if engineering else "## 技術審查紀錄",
                   "", "<details>", "<summary>展開完整技術審查紀錄</summary>", "", *comparison])
+    if policy := manifest.get("review_policy"):
+        lines.extend(["", "### 審查規則", "", f"- {mark(policy['version'])} · SHA-256 {mark(policy['sha256'])}", ""])
+    if candidates:
+        records = {row["candidate_id"]: row for row in result.get("dependency_reviews", [])}
+        status_labels = {"reviewed": "已查核", "unchanged": "相依未變", "pending": "待人工確認"}
+        lines.extend(["", "### 套件查核", ""])
+        for identifier, candidate in candidates.items():
+            row = records.get(identifier, {})
+            label = dependency_label(candidate)
+            status = status_labels.get(row.get("status"), "尚未查核")
+            link = ""
+            if question := dependency_questions.get(identifier):
+                link = f' [{question}](#pending-{question}) <a id="dependency-{identifier}"></a>'
+            lines.append(f"- {identifier} {label}（{mark(candidate['target'])}） {status}{link}")
+            if candidate["kind"] == "package":
+                before = fixed_dependency_version(candidate["before"]) or row.get("before_version") or (candidate["before"] or {}).get("version")
+                after = fixed_dependency_version(candidate["after"]) or row.get("after_version") or (candidate["after"] or {}).get("version")
+                group = candidate["group"]
+                if isinstance(group, list):
+                    group = " / ".join(value for value in group if value)
+                scope = f"（{mark(group)}）" if group else ""
+                lines.append(f"  - {mark(before or '未指定')} → {mark(after or '未指定')}{scope}")
+                before_path = (candidate["before"] or {}).get("local_path")
+                after_path = (candidate["after"] or {}).get("local_path")
+                if before_path or after_path:
+                    lines.append(f"  - 本機來源 {mark(before_path or '無')} → {mark(after_path or '無')}")
+            if row.get("reason"):
+                lines.append(f"  - {cell(row['reason'])}")
+            for package in row.get("package_changes", []) if candidate["kind"] == "file" and row.get("status") == "reviewed" else []:
+                lines.append(f"  - {mark(package['package'])} {mark(package.get('before_version') or '未指定')}"
+                             f" → {mark(package.get('after_version') or '未指定')}。{cell(package['reason'])}")
+            if row.get("method") == "upstream" and row.get("status") == "reviewed":
+                lines.extend(f"  - <{redact(url)}>" for url in row["upstream_urls"])
+        lines.append("")
     lines.extend(["### 固定版本", "", "| Repo | 角色 | 來源 | 完整 SHA |", "| --- | --- | --- | --- |"])
     for version in result["versions"]:
         repo = repository(manifest, version["repo"])

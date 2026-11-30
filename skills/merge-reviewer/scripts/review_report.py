@@ -92,6 +92,7 @@ def _publish_with_owner_lock(context_dir, result_file, report_dir=None, *, timeo
 def _publish_report(context_dir, result_file, report_dir, *, timeout=180.0,
                     retain_on_validation_error=False, on_stage=None, on_published=None,
                     cleanup_context=True, on_stage_receipt=None):
+    import review_policy
     import review_session
     from review_workspace import load, safe_path
     from workspace_report import publish, validate_captured_evidence
@@ -105,6 +106,7 @@ def _publish_report(context_dir, result_file, report_dir, *, timeout=180.0,
         relative = result_file.relative_to(context_dir).as_posix()
         draft_path = safe_path(context_dir, relative)
         manifest, manifest_hash = load(context_dir, with_digest=True)
+        review_policy.require_supported_evidence(manifest)
         raw = draft_path.read_bytes()
         try:
             draft = json.loads(raw.decode("utf-8-sig"))
@@ -123,6 +125,9 @@ def _publish_report(context_dir, result_file, report_dir, *, timeout=180.0,
         if retain_on_validation_error:
             validate_captured_evidence(manifest, context_dir, timeout=timeout)
             retained = True
+        raise
+    except review_policy.EvidenceVersionError:
+        retained = True
         raise
     finally:
         if not retained and cleanup_context:

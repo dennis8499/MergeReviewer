@@ -1445,6 +1445,7 @@ def context_summary(manifest: Mapping[str, Any]) -> dict[str, Any]:
         "context_cleanup_required", "required_coverage", "context_complete", "context_gaps",
         "snapshot_policy", "refs_pinned_at", "capture_completed_at", "workspace_instructions",
         "merge_parent_policy", "required_merge_views", "network_activity", "coverage_policy",
+        "review_policy", "dependency_candidates", "dependency_no_fetch",
     )
     summary = {key: manifest[key] for key in fields if key in manifest}
     summary.update(schema="merge-reviewer-workspace-summary/v1",

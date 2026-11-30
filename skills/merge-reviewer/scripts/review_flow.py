@@ -319,6 +319,8 @@ def status(root, identifier, *, summary=False, expected_input_digest=None):
         result["review_outcome"] = report_receipt.saved_review(job)
         result.update({key: result["review_outcome"][key]
                        for key in ("review_complete", "review_status", "gaps", "remaining")})
+        if "dependencies" in (result["remaining"] or {}):
+            result["remaining_counts"] = remaining_counts(result["remaining"])
         if job["state"] == "published" or job["state"] in PUBLISHABLE_STATES:
             result.update(report_path=job.get("report_path") or job["planned_report"],
                           next_action=_publication_next_action(job), error=None, errors=[], recoverable=False,
@@ -393,6 +395,7 @@ def status(root, identifier, *, summary=False, expected_input_digest=None):
             draft = coordination.read_json(draft_file)
         except (OSError, ValueError):
             draft = {}
+        pending = remaining(draft, manifest)
         result["resume"] = {"selected_repo": manifest["selected_repo"],
                             "repositories": repo_index(manifest),
                             "required_coverage": manifest["required_coverage"],
@@ -401,10 +404,12 @@ def status(root, identifier, *, summary=False, expected_input_digest=None):
                             "contracts": [{"id": c["id"], "symbol": c["symbol"], "search_scope": c.get("search_scope", "workspace")}
                                           for c in manifest["changed_contracts"]],
                             "operations": manifest.get("operations", {}),
-                            "remaining": remaining(draft),
+                            "remaining": pending,
                             "diagnostics": diagnostics(draft, manifest, context, job.get("line_counts")),
                             "network_activity": manifest["network_activity"],
                             "sync_activity": manifest.get("sync_activity", [])}
+        if "dependencies" in pending:
+            result["remaining_counts"] = remaining_counts(pending)
     recovery_status = _manifest_repair_status(context, identifier, job) if job["state"] in ("ready", "reviewing") else None
     if recovery_status:
         result.update(recovery_status)
@@ -450,8 +455,7 @@ def status_summary(value):
               "report_path": value.get("report_path"), "cleanup_pending": value.get("cleanup_pending", False),
               "errors": brief(errors), "error_count": len(errors), "gaps": brief(gaps), "gap_count": len(gaps),
               "remaining": brief(pending),
-              "remaining_counts": {key: len(rows) if isinstance(rows, list) else rows
-                                   for key, rows in (pending or {}).items()},
+              "remaining_counts": remaining_counts(pending),
                "ready_for_finish": inspected.get("ready_for_finish", False), "evidence_verified": False,
                "publication_readiness": inspected.get("publication_readiness", "unknown"),
               "expected_outcome": inspected.get("expected_outcome", value.get("expected_outcome")),
@@ -564,6 +568,8 @@ def draft_template(manifest):
             "findings": [], "pending_confirmations": [], "next_steps": [],
             "tests_executed": [], "tests_not_executed": ["本次尚未執行專案測試。"],
             "limitations": [], "scope_notes": []}
+    if "dependency_candidates" in manifest:
+        result["dependency_reviews"] = []
     selected = next((repo for repo in manifest.get("repositories", [])
                      if repo.get("id") == manifest.get("selected_repo")), {})
     final = selected.get("sources", {}).get("merge-preview", selected.get("sources", {}).get("head", {}))
@@ -851,6 +857,9 @@ def verify_retry_integrity(context, manifest, job):
         import workspace_report
         workspace_report.validate_captured_evidence(manifest, context)
         return capture_integrity_receipt(context, manifest)
+    import review_policy
+
+    review_policy.verify(context, manifest)
     manifest_hash = hashlib.sha256((Path(context) / "manifest.json").read_bytes()).hexdigest()
     current_packs = _pack_receipt(context, manifest)
     if current_packs != receipt.get("packs"):
@@ -865,11 +874,14 @@ def verify_retry_integrity(context, manifest, job):
 
 
 def verify_step_manifest_receipt(context, manifest, job):
+    import review_policy
+
     receipt = job.get("evidence_receipt")
     if not isinstance(receipt, dict) or receipt.get("schema") != "MergeReviewEvidenceReceipt/v1":
         import workspace_report
         workspace_report.validate_captured_evidence(manifest, context)
         return capture_integrity_receipt(context, manifest)
+    review_policy.require_supported_evidence(manifest)
     current = hashlib.sha256((Path(context) / "manifest.json").read_bytes()).hexdigest()
     if current != receipt.get("manifest_sha256"):
         import workspace_report
@@ -879,6 +891,9 @@ def verify_step_manifest_receipt(context, manifest, job):
 
 
 def verify_step_packs(context, manifest, job):
+    import review_policy
+
+    review_policy.require_supported_evidence(manifest)
     receipt = job.get("evidence_receipt")
     if not isinstance(receipt, dict) or receipt.get("schema") != "MergeReviewEvidenceReceipt/v1":
         return verify_retry_integrity(context, manifest, job)
@@ -905,19 +920,29 @@ def git_metrics_after(metrics, phase, activity):
     return result
 
 
-def remaining(draft):
+def remaining(draft, manifest=None):
     if not isinstance(draft, dict):
         return {}
     def rows(field):
         value = draft.get(field, [])
         return [row for row in value if isinstance(row, dict)] if isinstance(value, list) else []
-    return {"changes": [row for row in rows("coverage") if row.get("status") != "reviewed"],
-            "parents": [row for row in rows("merge_parent_review") if row.get("status") != "reviewed"],
-            "repositories": [row for row in rows("repository_coverage") if row.get("status") == "unresolved"],
-            "impacts": [row for row in rows("impact_coverage") if row.get("status") != "reviewed"],
-            "boundaries": [row for row in rows("boundary_reviews") if row.get("outcome") == "unresolved"],
-            "pending_confirmation_count": len(rows("pending_confirmations"))}
+    result = {"changes": [row for row in rows("coverage") if row.get("status") != "reviewed"],
+              "parents": [row for row in rows("merge_parent_review") if row.get("status") != "reviewed"],
+              "repositories": [row for row in rows("repository_coverage") if row.get("status") == "unresolved"],
+              "impacts": [row for row in rows("impact_coverage") if row.get("status") != "reviewed"],
+              "boundaries": [row for row in rows("boundary_reviews") if row.get("outcome") == "unresolved"],
+              "pending_confirmation_count": len(rows("pending_confirmations"))}
+    if manifest is not None and "dependency_candidates" in manifest:
+        from review_validation import missing_dependency_reviews
 
+        answered = {identifier for row in rows("dependency_reviews")
+                    if isinstance(identifier := row.get("candidate_id"), str)}
+        result["dependencies"] = missing_dependency_reviews(manifest["dependency_candidates"], answered)
+    return result
+
+
+def remaining_counts(pending):
+    return {key: len(rows) if isinstance(rows, list) else rows for key, rows in (pending or {}).items()}
 
 def diagnostics(draft, manifest, context=None, line_counts=None):
     import review_diagnostics
@@ -980,7 +1005,7 @@ def _check_locked(root, identifier):
                               blocking_gaps=safe(checked.get("blocking_gaps", [])))
                 fields["last_check"] = {"draft_sha256": checked["draft_sha256"],
                                          "manifest_sha256": checked["manifest_sha256"],
-                                        "diagnostics": safe(checked), "remaining": checked.get("remaining", {})}
+                                        "diagnostics": safe(checked), "remaining": safe(checked.get("remaining", {}))}
             update(root, identifier, **fields)
         except (OSError, ValueError, KeyError):
             pass
@@ -991,6 +1016,7 @@ def _check_locked(root, identifier):
 
 def _check_once(root, identifier):
     """Collect authoring gaps without running Git or marking evidence verified."""
+    import review_policy
     import review_workspace as workspace
     job = coordination.read_json(job_path(root, identifier))
     context = job_context(root, identifier, job)
@@ -1004,6 +1030,7 @@ def _check_once(root, identifier):
     if recovery_status:
         return {**recovery_status, "publication_readiness": "unknown"}, 3
     manifest, manifest_hash = workspace.load(context, with_digest=True)
+    review_policy.verify(context, manifest)
     snapshot = {"manifest_sha256": manifest_hash}
     try:
         raw = workspace.safe_path(context, "draft.json").read_bytes()
@@ -1014,9 +1041,12 @@ def _check_once(root, identifier):
                 **snapshot, "publication_readiness": "repair-draft",
                 "ready_for_finish": False, "evidence_verified": False, "git_commands": 0}, 3
     value = diagnostics(draft, manifest, context, job.get("line_counts"))
-    counts = {key: len(rows) if isinstance(rows, list) else rows for key, rows in remaining(draft).items()}
-    return {"request_id": identifier, "context_retained": True, "remaining_counts": counts, **snapshot,
-            **value}, 0 if value["ready_for_finish"] else 3
+    pending = remaining(draft, manifest)
+    result = {"request_id": identifier, "context_retained": True, "remaining_counts": remaining_counts(pending),
+              **snapshot, **value}
+    if "dependencies" in pending:
+        result["remaining"] = {"dependencies": pending["dependencies"]}
+    return result, 0 if value["ready_for_finish"] else 3
 
 
 def preflight(path):
@@ -1189,6 +1219,7 @@ def start(args):
         guide = {"schema": "MergeReviewStart/v1", "request_id": identifier, "runtime_root": str(root),
                   "state": "ready", "context_dir": str(context), "draft_path": str(context / "draft.json"),
                   "tool_identity": job["tool_identity"], "no_fetch": inputs["no_fetch"],
+                  "review_policy": manifest["review_policy"], "dependency_candidates": manifest["dependency_candidates"],
                  "selected_repo": manifest["selected_repo"], "repositories": repo_index(manifest),
                  "contract_scope_policy": manifest.get("contract_scope_policy"),
                  "required_coverage": manifest["required_coverage"],
@@ -1590,6 +1621,7 @@ def finish_step_cancellation(root, identifier, context, **fields):
 def step(root, identifier, operations, *, requests_file=None):
     import git_review_context as api
     import review_manifest_recovery as recovery
+    import review_policy
     import review_workspace as workspace
     path = job_path(root, identifier)
     lock_started = time.perf_counter()
@@ -1791,6 +1823,8 @@ def step(root, identifier, operations, *, requests_file=None):
                 receipt = refresh_integrity_receipt(context, manifest, receipt)
                 if prepared_sha is not None and receipt["manifest_sha256"] != prepared_sha:
                     raise ValueError("Committed manifest differs from the prepared generation")
+        except review_policy.EvidenceVersionError:
+            raise
         except Exception as exc:
             metrics = git_metrics_after(job.get("metrics", {}), "step", api.git_process_activity())
             metrics["step_seconds"] = job.get("metrics", {}).get("step_seconds", 0.0) + time.perf_counter() - started
@@ -1935,6 +1969,7 @@ def finish(root, identifier):
 
 def _finish_once(root, identifier):
     import review_manifest_recovery as recovery
+    import review_policy
     import review_report
     import review_workspace as workspace
     import workspace_report
@@ -2080,7 +2115,7 @@ def _finish_once(root, identifier):
                 update(root, identifier, state="reviewing", phase="draft-repair", error=None, errors=errors,
                        draft_error_snapshot=draft_snapshot, **clear_finish_retry)
                 return {"request_id": identifier, "context_retained": True, "errors": errors,
-                        "remaining": remaining(draft)}, 3
+                        "remaining": remaining(draft, manifest)}, 3
             update(root, identifier, state="validating", phase="validation", errors=[], error=None, recoverable=False,
                    draft_sha256=draft_snapshot["draft_sha256"], draft_error_snapshot=None, **clear_finish_retry)
             timing["draft_preparation_seconds"] = time.perf_counter() - draft_started
@@ -2122,6 +2157,8 @@ def _finish_once(root, identifier):
             return {"request_id": identifier, "terminal": True, "recoverable": False,
                     "context_retained": True, "errors": [diagnostic],
                     "next_action": "inspect-render-error", "retained_until_epoch": failed_at + 86400}, 2
+        except review_policy.EvidenceVersionError:
+            raise
         except Exception as exc:
             # A published receipt survives cleanup failures and may be retried.
             saved = coordination.read_json(path)

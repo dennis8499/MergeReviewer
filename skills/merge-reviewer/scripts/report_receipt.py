@@ -29,11 +29,13 @@ def summarize_review(result):
         "boundaries": unfinished("boundary_reviews", lambda row: row["outcome"] == "unresolved",
                                  ("change_id", "contract_id", "outcome", "reason")),
         "pending_confirmation_count": pending}
+    if result.get("remaining_dependencies") is not None:
+        remaining["dependencies"] = result["remaining_dependencies"]
     # These are the validator's final gaps, including captured-context and graph
     # gaps, rather than just the author's draft limitations.
     gaps = list(result["limitations"])
     for kind, rows in remaining.items():
-        if isinstance(rows, list):
+        if kind != "dependencies" and isinstance(rows, list):
             for row in rows:
                 identifier = row.get("id", row.get("change_id", row.get("contract_id", row.get("path", row.get("repo", "")))))
                 gaps.append(f"{kind}/{identifier}: {row.get('reason', '尚未完成。')}")

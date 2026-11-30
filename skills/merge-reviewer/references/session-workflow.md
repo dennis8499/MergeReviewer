@@ -19,6 +19,8 @@ python "<skill-dir>/scripts/review_session.py" status --runtime-root "C:/team/.r
 
 先查 capabilities：`skill_version`、`helper_sha256`、`python_version` 識別目前安裝；start 與持久 job 的 `tool_identity` 識別擷取時的工具。helper 摘要依 scripts 內所有 Python 檔名及內容 SHA-256 計算；同版本的不同 helper 內容可區分，不會因工具更新而自動重新擷取。
 
+若收到 `original bound MergeReviewer helper`，以 `tool_identity` 找到擷取時的 helper 並續作。原版本已不可用時，另外擷取一筆新請求。
+
 能力列出 `operation_schema` 時，以 `review_session.py schema --operation read|search|register-contract|author|view` 取得該操作的欄位、型別及最小範本；`--help` 可在沒有 runtime／request 時使用。格式規格不代替固定證據的 symbol、來源與行段驗證。
 
 能力列出 `summary_status` 時，`status --summary` 回傳 `MergeReviewStatusSummary/v1`，包含狀態、錯誤與缺口預覽／總數、未完成項計數、報告路徑及 `next_action`。請求具有已保存的 `inputs.no_fetch` 布林值時，摘要在頂層提供同一個 `no_fetch`，供續作查核。大型收據與完整操作索引透過 `details` 的原 status 命令取得；預覽不代表全部內容已讀完。原 status 介面保留，發布狀態仍核對報告正文收據。
@@ -116,6 +118,8 @@ python "<skill-dir>/scripts/review_session.py" view --runtime-root "<runtime>" -
 
 check 增加 `expected_outcome`（`review_complete/review_status/recommendation/pending_confirmation_count/extension_status`）及結構化 `blocking_gaps`。必要 limitations、固定擷取缺口及待確認會在發布前呈現；`scope_notes` 與 `tests_not_executed` 不阻擋完成。有 authoring errors 時 outcome 為 unknown，修正後重查。check 仍零 Git、`evidence_verified=false`；其 `remaining_counts`、`expected_outcome`、`blocking_gaps` 與 `last_check_at` 保存至 job，供工作台顯示最近一次檢查。正式 finish 另做完整固定證據驗證。
 
+尚缺查核紀錄的候選列在 `remaining.dependencies`，以 `id` 與 `reason` 定位，筆數見 `remaining_counts.dependencies`。完整 status 在 `resume.remaining` 提供同一清單。若摘要顯示 `check_current=false`，先執行 check 取得最新清單。已有 `pending` 紀錄的候選沿 `pending_confirmation_count` 查閱。
+
 `publication_readiness` 為 `ready` 時可以開始 finish 的完整驗證，也可能保有待確認項並沿用 check 的 exit 3。其他狀態為 `incomplete`（待補證據）、`repair-draft`（待修草稿）或 `unknown`（檢查尚未執行或已過期）。待確認 ID 從 `Q-001` 連號。
 
 agent 先補查所有可取得的必要證據，再判斷是否真正受阻。helper 保留發布誠實未完成報告的能力；來源無法取得時，保留已確認問題、具體缺口及下一步，不能把未讀完當成資料不可取得。
@@ -150,7 +154,7 @@ python "<skill-dir>/scripts/review_session.py" cancel --runtime-root "<runtime>"
 
 取消後若 `status` 回傳 `state=cancelled`、`cleanup_pending=true` 與 `next_action=retry-cancel`，待檔案解除占用後，用原 runtime 和同一 request ID 重跑上面的 `cancel`。以 `cleanup_pending=false` 與 `next_action=stop` 確認清理完成。`status --summary` 也會回傳相同的下一步。
 
-發布先保存預定路徑、全文與固定正文 hash，以及同一次完整驗證產生的 `review_outcome`，再原子建立報告，保存完成紀錄後清理。摘要的 `schema=MergeReviewOutcome/v1`、`review_complete`、`review_status`、`recommendation`、`extension_status`、`pending_confirmation_count`、`gaps` 及 `remaining` 保留首次判斷；remaining 只含未完成的檔案、parent、impact、Repo、boundary 識別與理由，摘要套用敏感內容遮蔽，不保存原始來源片段。gaps 包含驗證後的 context／覆蓋／影響鏈／邊界缺口與待確認項。
+發布先保存預定路徑、全文、固定正文 hash 及同一次完整驗證產生的 `review_outcome`，再原子建立報告，保存完成紀錄後清理。`MergeReviewOutcome/v1` 的 `review_complete`、`review_status`、`recommendation`、`extension_status`、`pending_confirmation_count`、`gaps` 及 `remaining` 保留首次判斷。remaining 保存未完成項的識別與理由，含相依候選清單。摘要套用敏感內容遮蔽。gaps 涵蓋驗證後的證據缺口及待確認項。
 
 status 與重試 finish 確認報告存在且正文符合收據；發布後 status／check 從持久摘要回報 `review_complete`、`gaps`、`remaining`，不重新執行 Git 或完整驗證。`state=published`／`phase=complete` 表示發布流程完成，審查完整性另看 `review_outcome.review_complete`。發布後 check 的 `publication_complete=true`、`ready_for_finish=false`（已無待發布操作）、`evidence_verified=false`；已知審查完整時 exit 0，未完整或未知時 exit 3。舊 job 沒有摘要時回傳 `outcome_available=false`、`review_complete=null`、`review_status=unknown` 及說明缺口，不從 Markdown 猜出通過。
 

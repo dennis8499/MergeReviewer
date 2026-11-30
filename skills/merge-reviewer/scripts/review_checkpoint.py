@@ -11,10 +11,15 @@ SCHEMA = "MergeReviewCheckpoint/v1"
 
 
 def source_identity(manifest):
-    return coordination.digest([
+    sources = [
         {"id": row["id"], "sources": row.get("sources", {})}
         for row in manifest["repositories"]
-    ])
+    ]
+    if "review_policy" not in manifest:
+        return coordination.digest(sources)
+    return coordination.digest({"sources": sources, "review_policy": manifest["review_policy"],
+                                "dependency_candidates": manifest["dependency_candidates"],
+                                "dependency_no_fetch": manifest["dependency_no_fetch"]})
 
 
 def location(context):
