@@ -10,11 +10,6 @@ description: 結論先行的繁體中文（zh-TW）審查報告
 ## 共用 Concise 規則
 
 - 首句陳述結論，使用繁體中文及具體行為說明影響。簡單問答一至三句；正式文件保留必要問題、缺口、證據與工程紀錄。
-- 如需在 Claude Code 設定 Concise，讀取[啟用與版本指引](claude-code-style.md)；Codex 直接遵循本頁。
-
-## Claude Code 使用 Concise
-
-Claude Code 的設定與版本需求見[啟用與版本指引](claude-code-style.md)，不因一般審查更動使用者全域設定。
 
 ## 報告與聊天結果
 

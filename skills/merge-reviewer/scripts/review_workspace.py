@@ -29,6 +29,7 @@ if str(SCRIPT_DIR) not in sys.path:
 import review_runtime
 import merge_parent_coverage
 import contract_boundary
+import review_policy
 
 CONTEXT = "merge-reviewer-workspace-context/v3"
 RESULT = "merge-reviewer-workspace-result/v3"
@@ -656,25 +657,50 @@ def _seal_snapshot(context: Path, repo: dict, api, *, tree_cache=None, extra_com
         validate_commit_path(bodies, extra, object_format)
     primary = repo["sources"][repo["review_source"]]
     repo["instructions"] = []
-    for entry in primary["files"]:
-        if entry["kind"] == "blob" and PurePosixPath(entry["path"]).name == "AGENTS.md":
-            content = fixed_bytes(context, repo, repo["review_source"], entry["path"], api)
-            repo["instructions"].append({"repo": repo["id"], "source": repo["review_source"],
-                                         "ref": primary["ref"], "path": entry["path"],
-                                         "sha256": hashlib.sha256(content).hexdigest()})
+    for path in repo_instruction_paths(primary["files"], review_policy.VERSION):
+        content = fixed_bytes(context, repo, repo["review_source"], path, api)
+        repo["instructions"].append({"repo": repo["id"], "source": repo["review_source"],
+                                     "ref": primary["ref"], "path": path,
+                                     "sha256": hashlib.sha256(content).hexdigest()})
+
+
+def instruction_names(version):
+    if version in (None, review_policy.LEGACY_VERSION):
+        return ("AGENTS.md",)
+    require(version == review_policy.VERSION, "Unsupported frozen review policy")
+    return ("AGENTS.override.md", "AGENTS.md")
+
+
+def repo_instruction_paths(files, version):
+    names = instruction_names(version)
+    legacy = version in (None, review_policy.LEGACY_VERSION)
+    by_directory = {}
+    for entry in files:
+        if entry["kind"] != "blob" or (not legacy and entry["mode"] not in ("100644", "100755")):
+            continue
+        path = PurePosixPath(entry["path"])
+        if path.name in names and (path.parent not in by_directory or path.name == names[0]):
+            by_directory[path.parent] = path.as_posix()
+    return sorted(by_directory.values(), key=lambda path: (path.count("/"), path))
 
 
 def capture_workspace_instructions(context, roots, repositories):
     entries = []
+    names = instruction_names(review_policy.VERSION)
     scopes = set(roots)
     for repo in repositories:
         scopes.update(parent for parent in repo.parents if any(parent.is_relative_to(root) for root in roots))
     for root in sorted(scopes):
         if root in repositories:
             continue  # Repo instructions come from committed, fixed trees.
-        path = root / "AGENTS.md"
-        require(not is_link(path), "linked workspace instruction file")
-        if path.is_file():
+        for name in names:
+            path = root / name
+            linked = is_link(path)
+            if linked and name == "AGENTS.override.md":
+                continue
+            require(not linked, "linked workspace instruction file")
+            if not path.is_file():
+                continue
             content = path.read_bytes()
             stored = f"instructions/workspace-{len(entries):03}.md"
             target = safe_path(context, stored)
@@ -682,6 +708,7 @@ def capture_workspace_instructions(context, roots, repositories):
             target.write_bytes(content)
             entries.append({"path": str(path), "scope": str(root), "stored_path": stored,
                             "sha256": hashlib.sha256(content).hexdigest()})
+            break
     return entries
 
 
@@ -709,8 +736,8 @@ def instructions(context, manifest, repo_id, path, api, *, cache=None):
     require(isinstance(repo_entries, list), "Repo instructions must be an array")
     if repo.get("snapshot") is not None:
         primary = repo["sources"][repo["review_source"]]
-        expected = {entry["path"] for entry in primary["files"]
-                    if entry["kind"] == "blob" and PurePosixPath(entry["path"]).name == "AGENTS.md"}
+        policy = manifest.get("review_policy", {})
+        expected = set(repo_instruction_paths(primary["files"], policy.get("version")))
         require(all(isinstance(item, dict) and item.get("repo") == repo_id
                     and item.get("source") == repo["review_source"] and item.get("ref") == primary["ref"]
                     and isinstance(item.get("path"), str) and isinstance(item.get("sha256"), str)
@@ -974,7 +1001,6 @@ def build(args, api) -> dict:
         {entry["path"] for entry in final["files"] if entry["kind"] == "blob"})
     manifest["context_complete"] = not manifest["context_gaps"]
     import review_dependencies
-    import review_policy
 
     manifest["dependency_no_fetch"] = args.no_fetch
     manifest["dependency_candidates"] = review_dependencies.candidates(context, manifest, api)

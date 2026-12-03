@@ -25,6 +25,7 @@ ACTIVE = ContextVar("review_coordination", default=None)
 RUNTIME_SCHEMA = "MergeReviewRuntime/v1"
 SYNC_SCHEMA = "MergeReviewSync/v2"
 PACK_SCHEMA = "MergeReviewPack/v1"
+PEER_CACHE_VERSION = "peer-head/v2"
 IDENTIFIER = re.compile(r"^[a-f0-9]{32}$")
 DIGEST = re.compile(r"^[a-f0-9]{64}$")
 SYNC_TTL = 300
@@ -450,10 +451,15 @@ class Coordination:
                 receipt["users"] = [user for user in receipt.get("users", []) if user != self.request_id]
                 atomic(path, receipt)
 
+    @staticmethod
+    def peer_identity(repo):
+        object_format = "sha256" if len(repo["head_sha"]) == 64 else "sha1"
+        return digest([str(Path(repo["path"]).resolve()), repo["head_sha"], object_format,
+                       PEER_CACHE_VERSION]), object_format
+
     def peer(self, context, repo, api, build):
         """Cache peer HEAD packs, copying verified bytes into an independent store."""
-        object_format = "sha256" if len(repo["head_sha"]) == 64 else "sha1"
-        key = digest([str(Path(repo["path"]).resolve()), repo["head_sha"], object_format, "peer-head/v1"])
+        key, _ = self.peer_identity(repo)
         cache_root = self.root / "packs"
         cache_root.mkdir(parents=True, exist_ok=True)
         entry = cache_root / key
@@ -503,8 +509,7 @@ class Coordination:
         require(isinstance(data, dict) and isinstance(data.get("source"), dict)
                 and isinstance(data.get("files"), dict) and isinstance(data.get("instructions"), list),
                 "Cached peer metadata is malformed.")
-        object_format = "sha256" if len(repo["head_sha"]) == 64 else "sha1"
-        expected = digest([str(Path(repo["path"]).resolve()), repo["head_sha"], object_format, "peer-head/v1"])
+        expected, object_format = self.peer_identity(repo)
         require(data.get("schema") == PACK_SCHEMA and data.get("key") == expected
                 and data.get("object_format") == object_format
                 and data.get("head") == repo["head_sha"] and data["source"]["ref"] == repo["head_sha"],

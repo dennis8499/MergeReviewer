@@ -15,10 +15,11 @@ from unittest import mock
 import uuid
 
 from tests.fixtures import ReviewFixture, api, workspace, review_session, workspace_report, SCRIPTS
-from tests.support import run_git as git, run_python
+from tests.support import run_git as git, run_python, write_text
 import review_coordinator as coordination
 import review_flow as flow
 import review_runtime
+import review_policy
 
 
 class FlowTests(ReviewFixture):
@@ -69,6 +70,26 @@ class FlowTests(ReviewFixture):
         self.assertEqual("ready", flow.status(Path(result["runtime_root"]), result["request_id"])["state"])
         snapshot = workspace.evidence_repository(context, workspace.repository(workspace.load(context), result["selected_repo"]))
         self.assertTrue(list((snapshot / "refs").rglob("*")))
+
+    def test_git_root_workspace_excludes_siblings_and_reads_only_the_selected_commit(self):
+        sibling = self.make_repo("projects/api")
+        write_text(self.repo / "app.py", "uncommitted = True\n")
+        index = self.repo / ".git/index"
+        original_index = index.read_bytes()
+        head_ref = git(self.repo, "rev-parse", "feature")
+        started = self.start(workspace=self.repo, runtime_root=self.root / "single-runtime")
+        context = Path(started["context_dir"])
+        manifest = workspace.load(context)
+        self.assertFalse(manifest["extension_enabled"])
+        self.assertEqual([str(self.repo)], [row["path"] for row in manifest["repositories"]])
+        with self.assertRaisesRegex(ValueError, "unknown/ambiguous Repo"):
+            workspace.read(context, manifest, str(sibling), "app.py", api)
+        read = workspace.read(context, manifest, started["selected_repo"], "app.py", api, "head")
+        self.assertEqual(head_ref, read["ref"])
+        self.assertEqual(["contract = 'new'"], [line["text"] for line in read["lines"]])
+        self.assertEqual("uncommitted = True", (self.repo / "app.py").read_text().strip())
+        self.assertEqual(original_index, index.read_bytes())
+        self.assertEqual(head_ref, git(self.repo, "rev-parse", "feature"))
 
     def test_single_repo_impact_error_retains_same_request_for_repair_and_publication(self):
         result = self.start()
@@ -479,6 +500,40 @@ class FlowTests(ReviewFixture):
         expected = workspace.read(context, manifest, record["id"], "app.py", api)
         self.assertEqual("contract = 'old'", expected["lines"][0]["text"])
         self.assertFalse((workspace.evidence_repository(context, record) / "objects/info/alternates").exists())
+
+    def test_legacy_peer_cache_cannot_choose_a_new_requests_instructions(self):
+        peer = self.make_repo("consumer", {
+            "app.py": "contract = 'old'\n",
+            "AGENTS.md": "Saved default\n",
+            "AGENTS.override.md": "New override\n",
+        })
+        old_rules = self.root / "legacy-rules.md"
+        write_text(old_rules, "Saved legacy policy\n")
+        with mock.patch.object(review_policy, "VERSION", review_policy.LEGACY_VERSION), \
+             mock.patch.object(review_policy, "RULES", old_rules), \
+             mock.patch.object(coordination, "PEER_CACHE_VERSION", "peer-head/v1"):
+            old = self.start()
+        old_context = Path(old["context_dir"])
+        old_manifest_bytes = (old_context / "manifest.json").read_bytes()
+        new = self.start()
+        self.assertEqual(0, new["pack_cache_hits"])
+        self.assertEqual(old_manifest_bytes, (old_context / "manifest.json").read_bytes())
+        self.assertEqual(2, len(list((Path(new["runtime_root"]) / "packs").glob("*/entry.json"))))
+
+        cases = [(old, review_policy.LEGACY_VERSION, "AGENTS.md", "Saved default"),
+                 (new, review_policy.VERSION, "AGENTS.override.md", "New override")]
+        for result, policy, file, expected in cases:
+            with self.subTest(policy=policy):
+                context, manifest, _ = self.authored_draft(result)
+                review_policy.verify(context, manifest)
+                self.assertEqual(policy, manifest["review_policy"]["version"])
+                record = next(item for item in manifest["repositories"] if item["path"] == str(peer))
+                self.assertEqual(git(peer, "rev-parse", "HEAD"), record["sources"]["head"]["ref"])
+                instructions = workspace.instructions(context, manifest, record["id"], "app.py", api)["instructions"]
+                self.assertEqual([(file, expected)], [(row["path"], row["content"].strip()) for row in instructions])
+                finished, code = flow.finish(Path(result["runtime_root"]), result["request_id"])
+                self.assertEqual(0, code, finished)
+                self.assertTrue(finished["review_outcome"]["review_complete"])
 
     def test_corrupt_cached_pack_rebuilds_at_capture_but_owned_damage_is_terminal(self):
         self.make_repo("consumer")

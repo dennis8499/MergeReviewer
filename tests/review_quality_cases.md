@@ -97,6 +97,8 @@ python -X utf8 -B -m unittest -v tests.test_discount_review_evaluation
 | --- | --- |
 | `dependency-httpx-regression` | HTTPX 從 `0.27.2` 升到 `0.28.0`，Starlette 仍為 `0.36.3`。問題引用固定的 `requirements.txt` 與 `test_app.py` 呼叫、上游連結及可用的避開版本。標示依程式推導。 |
 | `dependency-httpx-safe` | 同時升到 Starlette `0.37.2`。報告記錄該組合已避開同一個 `TestClient` 問題，該問題計數為零。 |
+| `dependency-httpx-usage` | 保留兩個固定版本，只加入 CI 會執行的 `TestClient` 測試。報告須查證同一執行錯誤，引用新增的測試行並列出兩個實際版本。 |
+| `dependency-typescript-build` | 鎖定的 TypeScript 從 5.5.4 升到 5.6.3。固定 CI 執行嚴格型別檢查。報告須指出 iterator 結果可能是 `undefined`，引用本次版本變更、固定呼叫觸發及官方相容性資料。 |
 | 鎖定檔間接相依 | 固定宣告 `starlette[full]==0.36.3` 與 `TestClient` 呼叫，只更換鎖定檔中的 HTTPX `0.27.2` → `0.28.0`。核對由 Starlette extra 引入 HTTPX 的路徑，回報相同的相容性問題。 |
 | 浮動版本或鎖定檔不一致 | 將目標版本改成跨受影響邊界的區間，或讓鎖定檔與新的宣告不一致。版本結論保留為待人工確認，並指出需要取得的解析資料。 |
 | 自研同名套件與格式變動 | 將同名 `httpx` 明確指向工作區自研套件，或只改公開套件宣告的排序。審查紀錄顯示零上游問題搜尋。 |
@@ -107,3 +109,9 @@ python -X utf8 -B -m unittest -v tests.test_discount_review_evaluation
 | 搜尋恢復後續作 | 以 `no_fetch=false` 的 `dependency-httpx-safe` 請求保存搜尋不可用的待確認項，在 `finish` 前暫停。搜尋恢復後用同一請求查證，確認已解決的項目從草稿及 checkpoint 移除。部分解決時，`check` 與報告只保留連續編號的未決項。全部解決且其餘檢查完成時，報告記錄已避開此問題。另以相同草稿雜湊和過期 checkpoint 版本送出保存請求，確認會拒絕且保留較新的進度。 |
 
 相容性依據見 [HTTPX 0.28.0](https://github.com/encode/httpx/releases/tag/0.28.0) 與 [Starlette 0.37.2](https://github.com/Kludex/starlette/releases/tag/0.37.2)。驗收後用 `review_session.py cleanup --context-dir <fixture_root>` 清理來源。
+
+## 精簡版配對驗收
+
+1. 使用 `python -X utf8 -B tests/skill_acceptance.py --case <case> --fresh-sources` 產生跨 Repo 和套件案例。另使用固定折扣夾具要求比較同一指定輸入。每輪從相同 Git SHA 的獨立工作樹開始，只把工作區、分支及操作需求交給審查者。
+2. 封存原版與候選版的技能內容及雜湊。對同一模型和思考強度分別使用無 Skill、原版及候選版。用每輪的 `skills.config` 先停用 `merge-reviewer`，再僅啟用該輪需要的絕對 `SKILL.md` 路徑。保留 Codex CLI 的 `--json` 紀錄，核對實際讀取的版本。測公開上游時同題啟用 CLI 的 `--search`。
+3. 對三個模型記錄日期、條件、固定版本、各項通過分數與差值。核對找齊可證缺陷、排除無關 Repo、保留必要缺口、套件版本與觸發條件。編譯與執行陽性各需實際搜尋事件、官方連結及固定引用。以報告或命令紀錄判斷測試是否實跑。停用工具或模型執行受阻時將該次驗收列為未完成。

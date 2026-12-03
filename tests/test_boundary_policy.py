@@ -110,6 +110,58 @@ class BoundaryTests(ReviewFixture):
         self.assertEqual("complete", result["extension_status"])
         self.assertFalse(any(row["repo"] == unrelated_id for row in manifest["searches"]))
 
+    def test_workspace_discovery_connects_indirect_consumer_and_excludes_same_name_notes(self):
+        self.commit("publish('orders.created', amountCents)\n")
+        self.commit("subscribe('orders.created', totalCents); publish('invoice.ready', recordId)\n",
+                    repository=self.consumer)
+        downstream = self.make_repo("settlement", {"app.py": "subscribe('invoice.ready', recordId)\n"})
+        unrelated = self.make_repo("notes", {"schema.txt": "Historical examples: orders.created amountCents\n"})
+        context, manifest = self.capture(policy=contract_boundary.V2_POLICY)
+        draft = self.draft(context, manifest)
+        parent = manifest["changed_contracts"][0]
+        manifest.update(changed_contracts=[], searches=[])
+        parent.update(kind="event", symbol="orders.created", search_terms=[
+            {"query": "orders.created", "reason": "Changed event payload."},
+            {"query": "amountCents", "reason": "New field in the changed payload."},
+        ])
+        workspace.register_contract(context, manifest, parent, api)
+        relay = self.attach_consumer(draft, manifest, self.consumer)
+        child = workspace.register_contract(context, manifest, {
+            "id": "C-invoice", "parent_ids": [parent["id"]], "root": parent["root"], "kind": "event",
+            "symbol": "invoice.ready", "evidence": relay["evidence"][0], "search_scope": "workspace",
+            "search_terms": [{"query": "invoice.ready", "reason": "Relay output event."},
+                             {"query": "recordId", "reason": "Relay output field."}],
+        }, api)
+        relay["contract_ids"].append(child["id"])
+        consumer = self.attach_consumer(draft, manifest, downstream)
+        consumer.update(id="I-settlement", related_to=[relay["id"]], contract_ids=[child["id"]])
+        draft["boundary_reviews"][0]["boundary_contract_ids"].append(child["id"])
+
+        unrelated_id = next(row["id"] for row in manifest["repositories"] if row["path"] == str(unrelated))
+        for row in draft["repository_coverage"]:
+            row["search_ids"] = []
+            for contract in manifest["changed_contracts"]:
+                if row["repo"] == contract["evidence"]["repo"]:
+                    continue
+                for term in contract["search_terms"]:
+                    found = workspace.search(context, manifest, term["query"], [row["repo"]], api,
+                                             contract_id=contract["id"])["searches"][0]
+                    row["search_ids"].append(found["id"])
+            if row["repo"] == unrelated_id:
+                row["reason"] = "Matches are historical notes; no subscription or data flow."
+        self.assertTrue(any(row["repo"] == unrelated_id and row["matches"] for row in manifest["searches"]))
+        self.assertNotIn(unrelated_id, [node["repo"] for node in draft["impact_coverage"]])
+
+        result = workspace_report.validate(draft, manifest, context)
+        self.assertTrue(result["review_complete"])
+        states = {row["repo"]: row["status"] for row in result["repository_coverage"]}
+        self.assertEqual("related", states[relay["repo"]])
+        self.assertEqual("related", states[consumer["repo"]])
+        self.assertEqual("not-related", states[unrelated_id])
+        consumer["related_to"] = []
+        with self.assertRaisesRegex(workspace_report.DraftValidationError, "disconnected"):
+            workspace_report.validate(draft, manifest, context)
+
     def test_missing_identified_consumer_remains_an_explicit_gap(self):
         unrelated = self.make_repo("unrelated")
         context, manifest = self.capture(policy="boundary-contracts/v2")

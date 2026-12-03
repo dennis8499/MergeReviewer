@@ -229,6 +229,48 @@ class FrozenSnapshotTests(ReviewFixture):
         with self.assertRaisesRegex(ValueError, "instruction identity"):
             workspace.instructions(context, manifest, repo_id, "app.py", api)
 
+    def test_override_instructions_choose_each_applicable_scope_from_the_snapshot(self):
+        write_text(self.root / "AGENTS.md", "Workspace default\n")
+        write_text(self.root / "AGENTS.override.md", "Workspace override\n")
+        files = {
+            "AGENTS.md": "Repo default\n",
+            "AGENTS.override.md": "Repo override\n",
+            "src/AGENTS.md": "Source scope\n",
+            "src/api/AGENTS.md": "API default\n",
+            "src/api/AGENTS.override.md": "API override\n",
+            "src/api/app.py": "ready = True\n",
+            "other/AGENTS.override.md": "Other scope\n",
+        }
+        for path, content in files.items():
+            write_text(self.repo / path, content)
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-m", "Add scoped review instructions")
+        context, manifest = self.capture()
+        write_text(self.root / "AGENTS.override.md", "Changed workspace instructions\n")
+        write_text(self.repo / "src/api/AGENTS.override.md", "Changed API instructions\n")
+
+        repo_id = manifest["selected_repo"]
+        root = workspace.instructions(context, manifest, repo_id, "app.py", api)["instructions"]
+        self.assertEqual(["Workspace override", "Repo override"], [row["content"].strip() for row in root])
+        nested = workspace.instructions(context, manifest, repo_id, "src/api/app.py", api)["instructions"]
+        self.assertEqual(["Workspace override", "Repo override", "Source scope", "API override"],
+                         [row["content"].strip() for row in nested])
+        self.assertEqual("src/api/AGENTS.override.md", nested[-1]["path"])
+        self.assertEqual(git(self.repo, "rev-parse", "feature"), nested[-1]["ref"])
+
+    def test_linked_override_cannot_hide_regular_repo_instructions(self):
+        self.commit("Regular instructions\n", "AGENTS.md")
+        link_data = self.root / "link-data"
+        write_text(link_data, "other-scope.md")
+        blob = git(self.repo, "hash-object", "-w", str(link_data))
+        git(self.repo, "update-index", "--add", "--cacheinfo", f"120000,{blob},AGENTS.override.md")
+        git(self.repo, "commit", "-m", "Add a Git symlink override")
+        self.assertIn("120000 blob", git(self.repo, "ls-tree", "HEAD", "AGENTS.override.md"))
+        context, manifest = self.capture()
+        instructions = workspace.instructions(context, manifest, manifest["selected_repo"], "app.py", api)
+        self.assertEqual([("AGENTS.md", "Regular instructions")],
+                         [(row["path"], row["content"].strip()) for row in instructions["instructions"]])
+
     def test_legacy_v3_context_still_checks_mutable_branch_drift(self):
         self.commit()
         context, manifest = self.capture()

@@ -59,7 +59,7 @@
 
 六份報告都逐項覆蓋 20 個必要路徑、28 個功能節點與全部 12 個 Repo；確認四個 `amount` → `total` 改名導致的 P1，下游 relay 原封轉發而 consumer 仍讀 `amount`。16 個文字變更沒有虛構問題，三個無關 Repo 有排除證據，無未完成或待確認項。問題均為 `code-derived`，reviewer 未執行應用／測試。來源版本與 fixture、歸檔報告 SHA-256、context 缺席均已核對。
 
-`model_review_seconds` 為 null；完整耗時減去 helper 區間仍包含模型／服務排程、技能與檔案閱讀、工具往返、程序啟動及草稿準備，沒有稱為純模型時間。CLI／stdout 只統計 wrapper 記錄的 reviewer helpers，不包含草稿與檔案處理的其他 shell／工具呼叫；其他操作時間仍在完整耗時內。[本輪精簡數據](performance-basic-results.json)保留逐次結果與品質對帳；原始 trace、草稿、manifest、請求、報告及 `merge-agent-quality-audit.json` 位於同一工作區證據根目錄。
+`model_review_seconds` 為 null；完整耗時減去 helper 區間仍包含模型／服務排程、技能與檔案閱讀、工具往返、程序啟動及草稿準備，沒有稱為純模型時間。CLI／stdout 只統計 wrapper 記錄的 reviewer helpers，不包含草稿與檔案處理的其他 shell／工具呼叫；其他操作時間仍在完整耗時內。[本輪精簡數據](https://github.com/dennis8499/MergeReviewer/blob/c4f961ee608e97fc725f7eda2dc66ae2fe960759/tests/performance-basic-results.json)保留逐次結果與品質對帳；原始 trace、草稿、manifest、請求、報告及 `merge-agent-quality-audit.json` 位於同一工作區證據根目錄。
 
 ## 相容性與完整性
 

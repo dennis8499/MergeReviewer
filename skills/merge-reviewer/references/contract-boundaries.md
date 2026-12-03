@@ -10,9 +10,9 @@
 | --- | --- | --- |
 | `repo-local` | 固定資料流留在受審 Repo，沒有證據指出實際外部消費端。 | 只搜尋契約所在 Repo；不搜尋其他 Repo。 |
 | `identified-repos` | 固定證據點名或映射到特定已擷取 Repo 的消費端。 | `candidate_repos` 列出這些 Repo ID；以至少兩個固定契約詞搜尋每個列出的 Repo。其他 Repo 不搜尋。 |
-| `workspace` | 固定證據明示契約適用於整個宣告工作區，或使用者明確要求工作區全域審查。 | 搜尋每個候選 Repo；排除使用至少兩個有固定依據的不同詞。 |
+| `workspace` | 固定輸出證明契約跨 Repo，但已讀的設定或映射仍無法縮小候選，或該契約的適用範圍涵蓋整個宣告工作區。 | 以固定的路由、事件、欄位或套件等契約詞在宣告的 Repo 定位身分。排除使用至少兩個有固定依據的不同詞，再從命中點核對是否為實際消費端。 |
 
-若固定契約指出必要消費端存在，但實作或 Repo 身分未提供，使用 `identified-repos`、空的 `candidate_repos`，並以 `unresolved` 記錄具體缺口。不要將單一已知消費端擴大為全工作區搜尋，也不要把未提供的必要來源當成無影響。
+先用已知的映射縮小範圍。只有一個固定契約詞時先查可查的來源，排除所需證據不足的 Repo 列 `unresolved`。固定契約指出必要消費端存在，但來源或身分仍缺時，保存缺口與已知關係。工作區搜尋的同名命中須有實際使用與資料流才連入影響鏈。證明中繼 Repo 有新輸出時，用其固定證據註冊下一段契約，直到直接和間接消費端均已有判斷。
 
 ## 邊界結果
 
@@ -45,5 +45,7 @@ Repo 內搜尋可以用 change ID，預設只搜尋該變更所屬 Repo：
 若內部 `calculatedAmount` 經 serializer 寫入 `orders.created.totalCents`，使用 `propagates`，登錄事件欄位 workspace 契約，並追查固定 relay／consumer。`boundary_contract_ids` 列出該變更所有 workspace 契約；每個契約的 anchor 及消費端節點保持連通。若 serializer mapping 尚未取得，使用 `unresolved` 並寫明缺少的證據；不可將未知當作 contained。
 
 若固定 `CONTRACT.md` 指出 `reports-consumer` 讀取 response 的 `amount` 欄位，將其 Repo ID 放入 `candidate_repos`，以 `identified-repos` 搜尋該 Repo；不要把其餘未被連結的 Repo 加入搜尋範圍。
+
+若服務發布 `billing.invoiced` 並移除 `amountMinor`，但未點名訂閱者，先用事件與欄位定位。讀取真正訂閱該事件的 worker，核對其驗證、轉送與下游結果。只含同名文字的文件可以用作排除證據。已定位的必要 worker 缺少固定版本時，保留已查證的缺陷及審查缺口。
 
 上述精簡引用用於 `merge-reviewer-authoring/v1`；完整 v3 草稿使用固定 `repo/source/ref/path/line_start/line_end` 證據。完成前使用 check 發現欄位與已知缺口；finish 從自足快照重新核對來源、行段與搜尋。

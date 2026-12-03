@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 import tempfile
 import unittest
+from urllib.parse import unquote
 import zipfile
 import shutil
 
@@ -14,6 +15,21 @@ SKILL = ROOT / "skills/merge-reviewer"
 
 
 class DocumentationPackageTests(unittest.TestCase):
+    def assert_markdown_links_resolve(self, documents):
+        for document in documents:
+            content = document.read_text(encoding="utf-8")
+            for target in re.findall(r"\[[^\]]+\]\(([^)]+)\)", content):
+                if target.startswith(("http:", "https:")):
+                    continue
+                relative, separator, anchor = target.partition("#")
+                linked = document.parent / unquote(relative) if relative else document
+                self.assertTrue(linked.is_file(), f"{document}: {target}")
+                if not separator or linked.suffix.lower() != ".md":
+                    continue
+                headings = re.findall(r"^#{1,6} +(.+)$", linked.read_text(encoding="utf-8"), re.MULTILINE)
+                anchors = {re.sub(r"[^\w -]", "", title.lower()).replace(" ", "-") for title in headings}
+                self.assertIn(unquote(anchor), anchors, f"{document}: {target}")
+
     def test_help_does_not_write_bytecode_into_the_installed_skill(self):
         with tempfile.TemporaryDirectory(prefix="reviewer-bytecode-") as name:
             skill = Path(name) / "merge-reviewer"
@@ -23,15 +39,8 @@ class DocumentationPackageTests(unittest.TestCase):
                 self.assertEqual(0, result.returncode, result.stderr)
             self.assertEqual([], list(skill.rglob("*.pyc")))
 
-    def test_source_and_packaged_markdown_links_resolve(self):
-        for directory in (ROOT, SKILL):
-            for document in ([ROOT / "README.md"] if directory == ROOT else directory.rglob("*.md")):
-                content = document.read_text(encoding="utf-8")
-                for target in re.findall(r"\[[^\]]+\]\(([^)]+)\)", content):
-                    if target.startswith(("http:", "https:", "#")):
-                        continue
-                    relative = target.split("#", 1)[0]
-                    self.assertTrue((document.parent / relative).is_file(), f"{document}: {target}")
+    def test_source_markdown_links_and_heading_anchors_resolve(self):
+        self.assert_markdown_links_resolve([ROOT / "README.md", *SKILL.rglob("*.md")])
 
     def test_installable_zip_contains_guide_and_no_retired_modules_and_runs_branches(self):
         release = load_module("documentation_release", ROOT / "scripts/package_release.py")
@@ -46,12 +55,14 @@ class DocumentationPackageTests(unittest.TestCase):
                                  "references/workspace-review.md", "scripts/review_workspace.py", "scripts/workspace_report.py"):
                     self.assertIn("merge-reviewer/" + relative, names)
                 self.assertFalse(any("receipt_runtime/" in n or "delivery_binding" in n or "legacy_group_review" in n for n in names))
+                self.assertNotIn("merge-reviewer/references/claude-code-style.md", names)
                 for module in ("review_flow.py", "review_coordinator.py", "contract_boundary.py",
                                "review_diagnostics.py", "review_authoring.py", "report_receipt.py"):
                     self.assertIn("merge-reviewer/scripts/" + module, names)
                 self.assertIn("merge-reviewer/references/session-workflow.md", names)
                 self.assertIn("merge-reviewer/references/contract-boundaries.md", names)
                 zipped.extractall(root / "installed")
+            self.assert_markdown_links_resolve((root / "installed").rglob("*.md"))
             repo = root / "OrderService"
             git(root, "init", "-b", "main", str(repo))
             git(repo, "config", "user.name", "Guide Test")

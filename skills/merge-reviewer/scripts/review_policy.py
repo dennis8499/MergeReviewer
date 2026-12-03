@@ -7,7 +7,8 @@ from pathlib import Path
 import review_coordinator as coordination
 import review_runtime
 
-VERSION = "review-agent/v1"
+LEGACY_VERSION = "review-agent/v1"
+VERSION = "review-agent/v2"
 RULES = Path(__file__).resolve().parent.parent / "references" / "review-rules.md"
 INPUT_FIELDS = ("review_policy", "dependency_candidates", "dependency_no_fetch")
 
@@ -51,7 +52,7 @@ def verify(context, manifest):
         raise ValueError("Frozen review inputs differ from the captured session")
 
     policy = manifest["review_policy"]
-    if policy["version"] != VERSION:
+    if policy["version"] not in (LEGACY_VERSION, VERSION):
         raise ValueError("Unsupported frozen review policy")
     rules = review_runtime.load_view(context, policy["artifact"])["rules"]
     if hashlib.sha256(rules.encode("utf-8")).hexdigest() != policy["sha256"]:
