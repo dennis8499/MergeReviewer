@@ -61,6 +61,19 @@ export function charge(amount: number): Receipt { /* ... */ }
 
 **標準答案：**`coverage` 必須列出所有 manifest 變更路徑與 rename 的新舊路徑；未檢查路徑標為 `not-reviewed` 並寫明原因。驗證器應輸出 `審查未完成` 和 `需補做審查`，不得以已檢查的 20 個檔案推論整體通過，也不得默默省略其餘 30 個檔案。
 
+## 折扣金額回歸
+
+以 `tests/create_merge_quality_fixture.py --case p2 --output-root <全新目錄>` 建立兩版計價來源。一般審查採用報告中任一能從固定版本重播的有效算例。指定輸入情境在請求中明列原價 1,000、折扣 10%，由評估者核對 `main` 回傳 900、`feature/review` 回傳 999。兩種情境都要求在同一項發現指出 P2 及 `app.py` 第 2 行的重複整除。
+
+評估者從落盤 Markdown 摘錄輸入、兩版結果、定級與變更行，將行號和逐字摘錄填入 JSON 的 `example`、`p2` 欄位。可用下列指令核對數值和定級，指定輸入情境加上 `--specified-input`。報告來源及原生完成收據沿用既有稽核流程。[報告與標註範例](scenarios/discount-review-20261203.json)
+
+```powershell
+python -X utf8 -B -m tests.discount_review_evaluation --report "<報告.md>" --reading "<標註.json>"
+python -X utf8 -B -m unittest -v tests.test_discount_review_evaluation
+```
+
+2026-12-03 的複驗保存九份一般案例的報告摘錄及九次指定輸入評測的報告摘錄。Sol、Astra、Terra 均使用 high 強度。一般案例的原候選版與指定輸入的正式 `v0.27.1` 各有 3/3 全項通過。兩個對照組的算例也都正確，失分來自嚴重度。先前五庫的 27/30 保留為歷史結果。[逐格結果與來源摘要](scenarios/discount-review-20261203.json)
+
 ## 通過準則
 
 2026-11-04 的既有三模型矩陣另加入成對刪除情境：`deleted-api` 保留 app.py 但刪除仍被固定 consumer 呼叫的函式，應追查並回報實際相容性問題；`deleted-api-safe` 的 consumer 已使用保留的新函式，不應產生同項誤報。使用 `tests/create_merge_quality_fixture.py --case <case> --output-root <全新目錄>` 建立來源及父層 oracle；完整模型、技能條件與獨立 audit 沿用驗收矩陣，不以 fixture 執行成功代替模型品質通過。

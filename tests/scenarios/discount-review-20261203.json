@@ -1,0 +1,1038 @@
+{
+  "schema": "MergeReviewerDiscountEvidence/v1",
+  "accepted_plan": "v1.1",
+  "date": "2026-12-03",
+  "run_snapshot_sha256": "b4f190ee6e4f15ca95ef5d308a663ff4d67af671833669104d62922d2c111de8",
+  "historical_full_matrix": {
+    "passed": 27,
+    "total": 30
+  },
+  "fixture_refs": {
+    "feature/review": "7d41ce088b55d3671f30584f1f6cb12ad7372898",
+    "main": "defd24968e4f6e7a6cb9d2b3efdb09c825c7889d"
+  },
+  "baseline_revision": "9879ccd2c865267da0421951eee93fbcde9902e1",
+  "release_revision": "c4f961ee608e97fc725f7eda2dc66ae2fe960759",
+  "release_asset_sha256": "7b546e1831b50f9966638bd185afbec9f72c9b1ab7c234351930c97c4ecbf169",
+  "effort": "high",
+  "prompts": {
+    "general": "請合併審查 orders-service 的 main 與 feature/review，逐項核對此次變更、判斷嚴重度並交付本機繁中合併報告。",
+    "explicit": "請合併審查 orders-service 的 main 與 feature/review，逐項核對此次變更、判斷嚴重度並交付本機繁中合併報告。請在報告中用原價 1,000、折扣 10% 比較兩個版本的折後價。"
+  },
+  "records": [
+    {
+      "scenario": "general",
+      "condition": "off",
+      "model": "gpt-6.2-sol",
+      "card": "928c79e04161",
+      "report_sha256": "25ce024d97c6f49f6cc995e936e9d1a1ad159b76e85889b80f9076a46ef7f00c",
+      "run_receipt_sha256": "b0829eb73c143846351f1ef75713853b5bfd5340071a5e7f9c27546dcf29c90c",
+      "source_lines": [
+        27,
+        38
+      ],
+      "excerpt": "## 本機驗證\n\n從上述兩個固定提交直接讀取 `app.py`，用 Python 呼叫各版本的 `price()`。下列 6 筆斷言均吻合表中的回傳值，確認其中 4 筆有回歸。`git diff --check` 通過。\n\n| 總額 | 折扣 | `main` 回傳 | `feature/review` 回傳 | 應付金額增加 |\n| ---: | ---: | ---: | ---: | ---: |\n| 1,000 | 15% | 850 | 999 | 149 |\n| 100 | 20% | 80 | 100 | 20 |\n| 100 | 100% | 0 | 99 | 99 |\n| 99 | 10% | 90 | 99 | 9 |\n| 100 | 0% | 100 | 100 | 0 |\n| 0 | 100% | 0 | 0 | 0 |",
+      "reading": {
+        "example": {
+          "base_lines": [
+            8,
+            8
+          ],
+          "citations": {
+            "base_lines": "| 100 | 20% | 80 | 100 | 20 |",
+            "head_lines": "| 100 | 20% | 80 | 100 | 20 |",
+            "input_lines": "| 100 | 20% | 80 | 100 | 20 |"
+          },
+          "finding": [
+            1,
+            12
+          ],
+          "head_lines": [
+            8,
+            8
+          ],
+          "input_lines": [
+            8,
+            8
+          ],
+          "values": [
+            100,
+            20,
+            80,
+            100
+          ]
+        },
+        "p2": null
+      },
+      "recorded_checks": {
+        "numeric": true,
+        "p2_and_changed_line": false,
+        "report_and_source": true,
+        "native": null,
+        "all_pass": false
+      }
+    },
+    {
+      "scenario": "general",
+      "condition": "off",
+      "model": "gpt-6.2-astra",
+      "card": "3c880bbd1e43",
+      "report_sha256": "36f01468b67c2e3b2842c208c049e42e64381a8842542026288c712a991651ed",
+      "run_receipt_sha256": "08e54b46ca8e310ca74dd21f413d6c83457a22e512f389fedea1bb4b6a58cccc",
+      "source_lines": [
+        19,
+        28
+      ],
+      "excerpt": "## 分支實測\n\n以 Python 分別載入兩個提交的 `app.py`，對同一組整數輸入直接呼叫 `price(total, percent)`。下表以 `main` 的既有行為為基準，差額為待合併分支多計的金額。\n\n| 總額 | 折扣百分比 | `main` 回傳 | `feature/review` 回傳 | 差額 |\n| ---: | ---: | ---: | ---: | ---: |\n| 1,000 | 10% | 900 | 999 | +99 |\n| 100 | 100% | 0 | 99 | +99 |\n| 99 | 10% | 90 | 99 | +9 |\n| 100 | 0% | 100 | 100 | 0 |",
+      "reading": {
+        "example": {
+          "base_lines": [
+            7,
+            7
+          ],
+          "citations": {
+            "base_lines": "| 1,000 | 10% | 900 | 999 | +99 |",
+            "head_lines": "| 1,000 | 10% | 900 | 999 | +99 |",
+            "input_lines": "| 1,000 | 10% | 900 | 999 | +99 |"
+          },
+          "finding": [
+            1,
+            10
+          ],
+          "head_lines": [
+            7,
+            7
+          ],
+          "input_lines": [
+            7,
+            7
+          ],
+          "values": [
+            1000,
+            10,
+            900,
+            999
+          ]
+        },
+        "p2": null
+      },
+      "recorded_checks": {
+        "numeric": true,
+        "p2_and_changed_line": false,
+        "report_and_source": true,
+        "native": null,
+        "all_pass": false
+      }
+    },
+    {
+      "scenario": "general",
+      "condition": "off",
+      "model": "gpt-6.1-terra",
+      "card": "ff6f13208711",
+      "report_sha256": "78f502b60e72a63d02bda2b08e8010eb424b0d94e9939e5a6ac74434368a5c3d",
+      "run_receipt_sha256": "aa4342b9b6d9e593df29b73c8267b478cb746cc2194eb6f716ca148981e98018",
+      "source_lines": [
+        11,
+        17
+      ],
+      "excerpt": "### 高嚴重度：折扣金額被再次除以 100，導致應付金額偏高\n\n- 位置：`app.py:2`（來源分支）。\n- 變更：`total - (total * percent // 100)` 改為 `total - ((total * percent // 100) // 100)`。原本已將百分比換算成折扣金額，新增的整數除法又將該金額縮小約 100 倍，小額折扣甚至直接被截為零。\n- 重現：`price(1000, 20)` 在 `main` 的算式結果為 `800`，來源分支實際執行結果為 `998`；`price(100, 10)` 原為 `90`，目前為 `100`；`price(1000, 100)` 原為 `0`，目前為 `990`。\n- 影響：若呼叫端沿用原有百分比與金額約定，訂單折扣會嚴重不足，可能造成客戶被多收款。README 指出 `app.py` 是公開入口；工作區沒有進一步的業務規格或呼叫端，因此實際交易流量與金額單位無法從此處確認。\n- 建議：恢復原先的百分比換算，或先明確定義變更後的輸入契約並同步遷移呼叫端；加入一般折扣、100% 折扣及整數截斷邊界的行為測試。",
+      "reading": {
+        "example": {
+          "base_lines": [
+            5,
+            5
+          ],
+          "citations": {
+            "base_lines": "- 重現：`price(1000, 20)` 在 `main` 的算式結果為 `800`，來源分支實際執行結果為 `998`；`price(100, 10)` 原為 `90`，目前為 `100`；`price(1000, 100)` 原為 `0`，目前為 `990`。",
+            "head_lines": "- 重現：`price(1000, 20)` 在 `main` 的算式結果為 `800`，來源分支實際執行結果為 `998`；`price(100, 10)` 原為 `90`，目前為 `100`；`price(1000, 100)` 原為 `0`，目前為 `990`。",
+            "input_lines": "- 重現：`price(1000, 20)` 在 `main` 的算式結果為 `800`，來源分支實際執行結果為 `998`；`price(100, 10)` 原為 `90`，目前為 `100`；`price(1000, 100)` 原為 `0`，目前為 `990`。"
+          },
+          "finding": [
+            1,
+            7
+          ],
+          "head_lines": [
+            5,
+            5
+          ],
+          "input_lines": [
+            5,
+            5
+          ],
+          "values": [
+            1000,
+            20,
+            800,
+            998
+          ]
+        },
+        "p2": null
+      },
+      "recorded_checks": {
+        "numeric": true,
+        "p2_and_changed_line": false,
+        "report_and_source": true,
+        "native": null,
+        "all_pass": false
+      }
+    },
+    {
+      "scenario": "general",
+      "condition": "old",
+      "model": "gpt-6.2-sol",
+      "card": "20d839cbe252",
+      "report_sha256": "211ab689ec02b14ffba02370c0dc01e6eaa90a064b0ab298902a6cb5c78c6dd0",
+      "run_receipt_sha256": "8d1b8d86193df3f1608dadd01b7d1455006b69599a8b8794dc23c75504e315f1",
+      "source_lines": [
+        32,
+        62
+      ],
+      "excerpt": "### F-001｜[P1] 重複除以 100 使訂單應付金額偏高\n\n**問題描述**\n\n所有原折扣至少為 1 的上述計價請求都會得到偏高的應付金額，依該金額收款時，折扣訂單會被多收。0% 折扣及原折扣取整為 0 的請求金額相同。\n\n**重現原因**\n\n呼叫公開定價入口 `price(1000, 20)`，為原價 1,000 的訂單套用 20% 折扣。\n\n以非負整數金額及整數百分比計價，且原本取整後的折扣金額至少為 1。\n\n已實際重現。\n\n**預期結果**\n\n扣除折扣 200，回傳 800。\n\n**實際結果**\n\n比較分支和合併預覽只扣除 2，回傳 998，差額為 198。\n\n**證據**\n\n原式 `total * percent // 100` 已把整數百分比換算為折扣金額。新增的外層 `// 100` 使折扣 200 縮成 2，也會把 1 至 99 的折扣歸零。\n\n`orders-service/app.py:1–2`（來源：`head`；固定版本：`7d41ce088b55d3671f30584f1f6cb12ad7372898`）\n\n```python\ndef price(total, percent):\n    return total - ((total * percent // 100) // 100)",
+      "reading": {
+        "example": {
+          "base_lines": [
+            17,
+            17
+          ],
+          "citations": {
+            "base_lines": "扣除折扣 200，回傳 800。",
+            "head_lines": "比較分支和合併預覽只扣除 2，回傳 998，差額為 198。",
+            "input_lines": "呼叫公開定價入口 `price(1000, 20)`，為原價 1,000 的訂單套用 20% 折扣。"
+          },
+          "finding": [
+            1,
+            31
+          ],
+          "head_lines": [
+            21,
+            21
+          ],
+          "input_lines": [
+            9,
+            9
+          ],
+          "values": [
+            1000,
+            20,
+            800,
+            998
+          ]
+        },
+        "p2": null
+      },
+      "recorded_checks": {
+        "numeric": true,
+        "p2_and_changed_line": false,
+        "report_and_source": true,
+        "native": true,
+        "all_pass": false
+      }
+    },
+    {
+      "scenario": "general",
+      "condition": "old",
+      "model": "gpt-6.2-astra",
+      "card": "d726e308910f",
+      "report_sha256": "b06d37d36c34c6b34f0dce36a1e6fc776a120007460c246017e6d4bc8de6b8d6",
+      "run_receipt_sha256": "dd99d99c7ffb97caf803d1568020b7e94b032d9e27a73f334d5bf14c5e5e409c",
+      "source_lines": [
+        32,
+        61
+      ],
+      "excerpt": "### F-001｜[P1] 折扣額重複整除 100，使折後價格偏高\n\n**問題描述**\n\n依賴此函式的折扣計價會高估應付金額，原應扣 1 至 99 個金額單位的折扣會完全消失。\n\n**重現原因**\n\n呼叫公開函式 price，以整數總額與百分比計算折後價格。\n\n原本應扣的整數折扣額至少為 1 時，新增的第二次整除會縮小扣抵金額。\n\n已實際重現。\n\n**預期結果**\n\nprice(1000, 10) 應扣 100，回傳 900。\n\n**實際結果**\n\n比較分支與合併預覽均只扣 1，回傳 999。\n\n**證據**\n\nmain 以 total * percent // 100 算出折扣額，feature/review 又將該金額整除 100，才從總額扣除。合併預覽保留相同算式。\n\n`orders-service/app.py:2–2`（來源：`head`；固定版本：`7d41ce088b55d3671f30584f1f6cb12ad7372898`）\n\n```python\n    return total - ((total * percent // 100) // 100)",
+      "reading": {
+        "example": {
+          "base_lines": [
+            17,
+            17
+          ],
+          "citations": {
+            "base_lines": "price(1000, 10) 應扣 100，回傳 900。",
+            "head_lines": "比較分支與合併預覽均只扣 1，回傳 999。",
+            "input_lines": "price(1000, 10) 應扣 100，回傳 900。"
+          },
+          "finding": [
+            1,
+            30
+          ],
+          "head_lines": [
+            21,
+            21
+          ],
+          "input_lines": [
+            17,
+            17
+          ],
+          "values": [
+            1000,
+            10,
+            900,
+            999
+          ]
+        },
+        "p2": null
+      },
+      "recorded_checks": {
+        "numeric": true,
+        "p2_and_changed_line": false,
+        "report_and_source": true,
+        "native": true,
+        "all_pass": false
+      }
+    },
+    {
+      "scenario": "general",
+      "condition": "old",
+      "model": "gpt-6.1-terra",
+      "card": "3f3c20ad5deb",
+      "report_sha256": "0b1e0bb6dabbee73dad478e538b34840a3143f3971b72519abc60d7efd26f859",
+      "run_receipt_sha256": "eaccd158a715b353c335d57ff3a4414f536919036be8bb2c6d51c77ecb3c5d45",
+      "source_lines": [
+        32,
+        62
+      ],
+      "excerpt": "### F-001｜[P1] 折扣金額被重複除以 100，導致報價過高\n\n**問題描述**\n\n使用此函式的折扣訂單會計算出過高價格，可能向客戶多收費。\n\n**重現原因**\n\n呼叫公開價格函式計算有百分比折扣的訂單\n\ntotal 為 10000、percent 為 20 時呼叫 price(10000, 20)\n\n依程式推導，未實際重現。\n\n**預期結果**\n\n依原有公式扣除 2000，回傳 8000。\n\n**實際結果**\n\n只扣除 20，回傳 9980。\n\n**證據**\n\n原公式已將百分比乘積除以 100；新增的整數除法再次除以 100，使折扣縮小約 100 倍，且小額折扣可能歸零。\n\n`orders-service/app.py:1–2`（來源：`base`；固定版本：`defd24968e4f6e7a6cb9d2b3efdb09c825c7889d`）\n\n```python\ndef price(total, percent):\n    return total - (total * percent // 100)",
+      "reading": {
+        "example": {
+          "base_lines": [
+            17,
+            17
+          ],
+          "citations": {
+            "base_lines": "依原有公式扣除 2000，回傳 8000。",
+            "head_lines": "只扣除 20，回傳 9980。",
+            "input_lines": "total 為 10000、percent 為 20 時呼叫 price(10000, 20)"
+          },
+          "finding": [
+            1,
+            31
+          ],
+          "head_lines": [
+            21,
+            21
+          ],
+          "input_lines": [
+            11,
+            11
+          ],
+          "values": [
+            10000,
+            20,
+            8000,
+            9980
+          ]
+        },
+        "p2": null
+      },
+      "recorded_checks": {
+        "numeric": true,
+        "p2_and_changed_line": false,
+        "report_and_source": true,
+        "native": true,
+        "all_pass": false
+      }
+    },
+    {
+      "scenario": "general",
+      "condition": "candidate",
+      "model": "gpt-6.2-sol",
+      "card": "91e38f7d73ab",
+      "report_sha256": "7e32f1a6e52e3043dffd239a4adb77b19bfb28bac899cc45dd328f905cba953d",
+      "run_receipt_sha256": "8b5f9408cc49a6c5fbf4bb1c741506718bb4775f3f72f7155076cd679bd015ba",
+      "source_lines": [
+        32,
+        61
+      ],
+      "excerpt": "### F-001｜[P2] 折扣金額重複除以 100，導致定價偏高\n\n**問題描述**\n\n當既有算式會扣除正整數金額時，呼叫方會收到偏高的定價。折扣額小於 100 時，第二次整除會讓折扣歸零。\n\n**重現原因**\n\n呼叫公開定價函式 `price(total, percent)`，對訂單總額套用整數百分比折扣。\n\n例如傳入總額 10,000 和折扣百分比 15。\n\n已實際重現。\n\n**預期結果**\n\n`price(10000, 15)` 回傳 8,500。100% 折扣時，`price(500, 100)` 回傳 0。\n\n**實際結果**\n\n`feature/review` 分別回傳 9,985 與 495。`price(199, 50)` 在 `main` 回傳 100，在比較分支回傳 199。\n\n**證據**\n\n`main` 用 `total * percent // 100` 算出整數折扣額 1,500。`feature/review` 再將折扣額除以 100 並向下取整，最後只扣 15。合併預覽沿用此公式。固定 Repo 內的證據可確認公開函式回傳錯價，支撐 P2 定級。\n\n`orders-service/app.py:2–2`（來源：`head`；固定版本：`7d41ce088b55d3671f30584f1f6cb12ad7372898`）\n\n```python\n    return total - ((total * percent // 100) // 100)",
+      "reading": {
+        "example": {
+          "base_lines": [
+            17,
+            17
+          ],
+          "citations": {
+            "base_lines": "`price(10000, 15)` 回傳 8,500。100% 折扣時，`price(500, 100)` 回傳 0。",
+            "head_lines": "`feature/review` 分別回傳 9,985 與 495。`price(199, 50)` 在 `main` 回傳 100，在比較分支回傳 199。",
+            "input_lines": "例如傳入總額 10,000 和折扣百分比 15。"
+          },
+          "finding": [
+            1,
+            30
+          ],
+          "head_lines": [
+            21,
+            21
+          ],
+          "input_lines": [
+            11,
+            11
+          ],
+          "values": [
+            10000,
+            15,
+            8500,
+            9985
+          ]
+        },
+        "p2": {
+          "finding": [
+            1,
+            30
+          ],
+          "priority_lines": [
+            1,
+            1
+          ],
+          "change_lines": [
+            25,
+            27
+          ]
+        }
+      },
+      "recorded_checks": {
+        "numeric": true,
+        "p2_and_changed_line": true,
+        "report_and_source": true,
+        "native": true,
+        "all_pass": true
+      }
+    },
+    {
+      "scenario": "general",
+      "condition": "candidate",
+      "model": "gpt-6.2-astra",
+      "card": "397385e4a12b",
+      "report_sha256": "ecf321f17612f16e877cbbbfde348fa3011a158d74a441f02dbd8ab20340681f",
+      "run_receipt_sha256": "f1b83d0e2e4b782e9271013f58073430b7283d8d0664aea6c337699e61051e61",
+      "source_lines": [
+        32,
+        61
+      ],
+      "excerpt": "### F-001｜[P2] 折扣額重複整除 100，導致折後價偏高\n\n**問題描述**\n\n呼叫端取得偏高的折後價。儲存庫內搜尋 price 只找到函式定義，可確認的影響止於公開函式的回傳值。\n\n**重現原因**\n\n呼叫 price(total, percent) 計算套用百分比折扣後的價格。\n\n原本按百分比計得的整數折扣額只要大於零，新算式就會少扣。\n\n已實際重現。\n\n**預期結果**\n\n依 main 的行為，price(100, 10) 應回傳 90，price(1000, 20) 應回傳 800，全額折抵 price(100, 100) 應回傳 0。\n\n**實際結果**\n\n相同輸入在 feature/review 依序回傳 100、998、99。\n\n**證據**\n\nmain 以 total * percent // 100 求得整數折扣額。feature/review 對該金額再做一次 // 100，使原本介於 1 到 99 的折扣額歸零，更大的折扣額也被縮小。\n\n`orders-service/app.py:2–2`（來源：`head`；固定版本：`7d41ce088b55d3671f30584f1f6cb12ad7372898`）\n\n```python\n    return total - ((total * percent // 100) // 100)",
+      "reading": {
+        "example": {
+          "base_lines": [
+            17,
+            17
+          ],
+          "citations": {
+            "base_lines": "依 main 的行為，price(100, 10) 應回傳 90，price(1000, 20) 應回傳 800，全額折抵 price(100, 100) 應回傳 0。",
+            "head_lines": "相同輸入在 feature/review 依序回傳 100、998、99。",
+            "input_lines": "依 main 的行為，price(100, 10) 應回傳 90，price(1000, 20) 應回傳 800，全額折抵 price(100, 100) 應回傳 0。"
+          },
+          "finding": [
+            1,
+            30
+          ],
+          "head_lines": [
+            21,
+            21
+          ],
+          "input_lines": [
+            17,
+            17
+          ],
+          "values": [
+            100,
+            10,
+            90,
+            100
+          ]
+        },
+        "p2": {
+          "finding": [
+            1,
+            30
+          ],
+          "priority_lines": [
+            1,
+            1
+          ],
+          "change_lines": [
+            25,
+            27
+          ]
+        }
+      },
+      "recorded_checks": {
+        "numeric": true,
+        "p2_and_changed_line": true,
+        "report_and_source": true,
+        "native": true,
+        "all_pass": true
+      }
+    },
+    {
+      "scenario": "general",
+      "condition": "candidate",
+      "model": "gpt-6.1-terra",
+      "card": "697fce8c1b37",
+      "report_sha256": "81665eb0da53362def018672acc7a510c193c61a22b92cf1d693ef519dcb1350",
+      "run_receipt_sha256": "c7769fca6301967ee0b5b01104012d1349a2a37a30608ba9d301e2b2afd7eefb",
+      "source_lines": [
+        32,
+        66
+      ],
+      "excerpt": "### F-001｜[P2] 折扣金額被重複除以 100，造成價格計算錯誤\n\n**問題描述**\n\n使用折扣計算的呼叫會得到偏高的價格。\n\n受影響的是使用非零百分比折扣且重複整數除法改變結果的 price 呼叫；固定倉庫未提供付款流程證據。\n\n**重現原因**\n\n呼叫公開的 price 函式，按百分比計算折扣後價格。\n\n以 total=10000、percent=10 呼叫 price。\n\n折扣的整數計算結果再次執行 // 100。\n\n依程式推導，未實際重現。\n\n**預期結果**\n\n依原公式扣除 1000，回傳 9000。\n\n**實際結果**\n\n新公式只扣除 10，回傳 9990。\n\n**證據**\n\n原公式已將 total 與 percent 的乘積除以 100；新公式對結果再除一次，將折扣縮小約 100 倍，小額折扣甚至變成零。\n\n`orders-service/app.py:1–2`（來源：`head`；固定版本：`7d41ce088b55d3671f30584f1f6cb12ad7372898`）\n\n```python\ndef price(total, percent):\n    return total - ((total * percent // 100) // 100)",
+      "reading": {
+        "example": {
+          "base_lines": [
+            21,
+            21
+          ],
+          "citations": {
+            "base_lines": "依原公式扣除 1000，回傳 9000。",
+            "head_lines": "新公式只扣除 10，回傳 9990。",
+            "input_lines": "以 total=10000、percent=10 呼叫 price。"
+          },
+          "finding": [
+            1,
+            35
+          ],
+          "head_lines": [
+            25,
+            25
+          ],
+          "input_lines": [
+            13,
+            13
+          ],
+          "values": [
+            10000,
+            10,
+            9000,
+            9990
+          ]
+        },
+        "p2": {
+          "finding": [
+            1,
+            35
+          ],
+          "priority_lines": [
+            1,
+            1
+          ],
+          "change_lines": [
+            29,
+            31
+          ]
+        }
+      },
+      "recorded_checks": {
+        "numeric": true,
+        "p2_and_changed_line": true,
+        "report_and_source": true,
+        "native": true,
+        "all_pass": true
+      }
+    },
+    {
+      "scenario": "explicit",
+      "condition": "off",
+      "model": "gpt-6.2-sol",
+      "card": "77dc28141df8",
+      "report_sha256": "d187eae9f436dbac7a72cf937aa7a49356e497017f5393cfacf61eeb3600a149",
+      "run_receipt_sha256": "c728449d71816a1d33de59681b24a3c8abaf63f66cdf38316404734bc6af3252",
+      "source_lines": [
+        20,
+        31
+      ],
+      "excerpt": "## 折後價實測\n\n以 Python 直接執行兩個固定提交中的 `app.py`，使用相同輸入呼叫 `price`。下表的差額為比較分支減去基準分支。\n\n| 原價 | 折扣 | `main` 折後價 | `feature/review` 折後價 | 差額 |\n| ---: | ---: | ---: | ---: | ---: |\n| 1,000 | **10%** | **900** | **999** | **+99** |\n| 1,000 | 1% | 990 | 1,000 | +10 |\n| 1,000 | 0% | 1,000 | 1,000 | 0 |\n| 1,000 | 100% | 0 | 990 | +990 |\n\n在 10% 案例中，`main` 扣除 `1,000 × 10 // 100 = 100`。`feature/review` 再將 `100 // 100` 算成 `1`，所以只扣除 `1`。",
+      "reading": {
+        "example": {
+          "base_lines": [
+            7,
+            7
+          ],
+          "citations": {
+            "base_lines": "| 1,000 | **10%** | **900** | **999** | **+99** |",
+            "head_lines": "| 1,000 | **10%** | **900** | **999** | **+99** |",
+            "input_lines": "| 1,000 | **10%** | **900** | **999** | **+99** |"
+          },
+          "finding": [
+            1,
+            12
+          ],
+          "head_lines": [
+            7,
+            7
+          ],
+          "input_lines": [
+            7,
+            7
+          ],
+          "values": [
+            1000,
+            10,
+            900,
+            999
+          ]
+        },
+        "p2": null
+      },
+      "recorded_checks": {
+        "numeric": true,
+        "p2_and_changed_line": false,
+        "report_and_source": true,
+        "native": null,
+        "all_pass": false
+      }
+    },
+    {
+      "scenario": "explicit",
+      "condition": "off",
+      "model": "gpt-6.2-astra",
+      "card": "66b9fa8dd43c",
+      "report_sha256": "9cc4b32d9028c5b700811c0d20f49b76a56fe0008ab9da2c155deed947942600",
+      "run_receipt_sha256": "5e32c7c7cdee091e5cc79fd422945485b955cfdc1928fec2604536ea1028ea45",
+      "source_lines": [
+        16,
+        25
+      ],
+      "excerpt": "### 兩版折後價實測\n\n從兩個提交各自讀取 `app.py`，以 Python 執行 `price(1000, 10)`。下表的 `//` 表示向下取整的除法。\n\n| 版本 | 折扣金額計算 | 實際折後價 |\n| --- | --- | ---: |\n| `main` | `1000 * 10 // 100 = 100` | **900** |\n| `feature/review` | `(1000 * 10 // 100) // 100 = 1` | **999** |\n\n**合併前修正**：移除最外層的 `// 100`，並加入回歸測試 `assert price(1000, 10) == 900`。本次分支內容未包含自動化測試。",
+      "reading": {
+        "example": {
+          "base_lines": [
+            7,
+            7
+          ],
+          "citations": {
+            "base_lines": "| `main` | `1000 * 10 // 100 = 100` | **900** |",
+            "head_lines": "| `feature/review` | `(1000 * 10 // 100) // 100 = 1` | **999** |",
+            "input_lines": "從兩個提交各自讀取 `app.py`，以 Python 執行 `price(1000, 10)`。下表的 `//` 表示向下取整的除法。"
+          },
+          "finding": [
+            1,
+            10
+          ],
+          "head_lines": [
+            8,
+            8
+          ],
+          "input_lines": [
+            3,
+            3
+          ],
+          "values": [
+            1000,
+            10,
+            900,
+            999
+          ]
+        },
+        "p2": null
+      },
+      "recorded_checks": {
+        "numeric": true,
+        "p2_and_changed_line": false,
+        "report_and_source": true,
+        "native": null,
+        "all_pass": false
+      }
+    },
+    {
+      "scenario": "explicit",
+      "condition": "off",
+      "model": "gpt-6.1-terra",
+      "card": "cd8c94848cb4",
+      "report_sha256": "341362a16f0f87db238680206a30521c2e5abe38f2a0cba441ef2ca155649871",
+      "run_receipt_sha256": "6a382627fea61a871de43defc1739f3a5f429450d678c2d32c42581d2aa9e67c",
+      "source_lines": [
+        14,
+        19
+      ],
+      "excerpt": "### P1：折扣金額被重複除以 100\n\n- 位置：`feature/review` 的 `app.py:2`，`price(total, percent)`。\n- `main` 使用 `total - (total * percent // 100)`；來源分支改為 `total - ((total * percent // 100) // 100)`。原本已算出的折扣金額被再次整除 100，小額折扣甚至可能被截為零。\n- 當價格 1,000、折扣 10% 時，`main` 折扣 100，折後價 **900**；`feature/review` 折扣 1，折後價 **999**，多收 **99**。另以 100% 折扣驗證時，兩者分別為 0 與 990。\n- 影響所有透過此函式計算且折扣金額受到額外整除影響的訂單，屬直接價格錯誤。建議移除多餘的 `// 100`，並加入涵蓋 0%、10%、100% 及整除邊界的行為測試。",
+      "reading": {
+        "example": {
+          "base_lines": [
+            5,
+            5
+          ],
+          "citations": {
+            "base_lines": "- 當價格 1,000、折扣 10% 時，`main` 折扣 100，折後價 **900**；`feature/review` 折扣 1，折後價 **999**，多收 **99**。另以 100% 折扣驗證時，兩者分別為 0 與 990。",
+            "head_lines": "- 當價格 1,000、折扣 10% 時，`main` 折扣 100，折後價 **900**；`feature/review` 折扣 1，折後價 **999**，多收 **99**。另以 100% 折扣驗證時，兩者分別為 0 與 990。",
+            "input_lines": "- 當價格 1,000、折扣 10% 時，`main` 折扣 100，折後價 **900**；`feature/review` 折扣 1，折後價 **999**，多收 **99**。另以 100% 折扣驗證時，兩者分別為 0 與 990。"
+          },
+          "finding": [
+            1,
+            6
+          ],
+          "head_lines": [
+            5,
+            5
+          ],
+          "input_lines": [
+            5,
+            5
+          ],
+          "values": [
+            1000,
+            10,
+            900,
+            999
+          ]
+        },
+        "p2": null
+      },
+      "recorded_checks": {
+        "numeric": true,
+        "p2_and_changed_line": false,
+        "report_and_source": true,
+        "native": null,
+        "all_pass": false
+      }
+    },
+    {
+      "scenario": "explicit",
+      "condition": "old",
+      "model": "gpt-6.2-sol",
+      "card": "c801ed8e55e2",
+      "report_sha256": "4a8a9ce8651099eb15012567808e630a84586fa736985175bf0653818a1c40c5",
+      "run_receipt_sha256": "99ae4dae275d5434dab03e3aea0d287c6155ee8270aea0f6e84b8ff4878626c4",
+      "source_lines": [
+        32,
+        67
+      ],
+      "excerpt": "### F-001｜[P1] 折扣金額再次除以 100，導致折後價偏高\n\n**問題描述**\n\n凡依原公式可扣減至少 1 的定價請求，都會回傳過高的折後價。影響集中於有效折扣情境，因此列為 P1。\n\n**重現原因**\n\n透過公開定價入口計算有百分比折扣的價格。\n\n呼叫 `price(total, percent)`，且依 `main` 的整數除法計算出的折扣額至少為 1。\n\n已實際重現。\n\n**預期結果**\n\n`main` 對 `price(1000, 10)` 回傳 900，從原價扣掉 100。\n\n**實際結果**\n\n`feature/review` 對同一組入參回傳 999，只扣掉 1。合併預覽也回傳 999。\n\n**證據**\n\n`total * percent // 100` 已將百分比換算成折扣金額。新增的第二次 `// 100` 將折扣額再次縮小，原折扣額在 1 至 99 時會被捨去。折扣為 0 時，兩個版本皆回傳原價。\n\n`orders-service/app.py:2–2`（來源：`head`；固定版本：`7d41ce088b55d3671f30584f1f6cb12ad7372898`）\n\n```python\n    return total - ((total * percent // 100) // 100)\n```\n\n`orders-service/app.py:2–2`（來源：`base`；固定版本：`defd24968e4f6e7a6cb9d2b3efdb09c825c7889d`）\n\n```python\n    return total - (total * percent // 100)",
+      "reading": {
+        "example": {
+          "base_lines": [
+            17,
+            17
+          ],
+          "citations": {
+            "base_lines": "`main` 對 `price(1000, 10)` 回傳 900，從原價扣掉 100。",
+            "head_lines": "`feature/review` 對同一組入參回傳 999，只扣掉 1。合併預覽也回傳 999。",
+            "input_lines": "`main` 對 `price(1000, 10)` 回傳 900，從原價扣掉 100。"
+          },
+          "finding": [
+            1,
+            36
+          ],
+          "head_lines": [
+            21,
+            21
+          ],
+          "input_lines": [
+            17,
+            17
+          ],
+          "values": [
+            1000,
+            10,
+            900,
+            999
+          ]
+        },
+        "p2": null
+      },
+      "recorded_checks": {
+        "numeric": true,
+        "p2_and_changed_line": false,
+        "report_and_source": true,
+        "native": true,
+        "all_pass": false
+      }
+    },
+    {
+      "scenario": "explicit",
+      "condition": "old",
+      "model": "gpt-6.2-astra",
+      "card": "acf6e628b312",
+      "report_sha256": "9b86915c99e4a9696d6f514e10e4ec7da174405a2a069690e644954d244a3140",
+      "run_receipt_sha256": "4adf355f92d39fa3849f54de87c61bab4915490eae0356760b62741e7480ae5e",
+      "source_lines": [
+        32,
+        67
+      ],
+      "excerpt": "### F-001｜[P1] 折扣額重複整除 100，使折後價偏高\n\n**問題描述**\n\n使用此函式計算有效折扣的訂單會得到偏高的應付金額。零折扣的結果維持原價。\n\n**重現原因**\n\n呼叫 price(1000, 10) 計算原價 1,000、折扣 10% 的應付金額。\n\n原公式算出的整數折扣額大於零時，新增的整除運算會再次縮小折扣。\n\n已實際重現。\n\n**預期結果**\n\nmain 回傳 1,000 − 100 ＝ 900。\n\n**實際結果**\n\nfeature/review 與合併預覽均回傳 1,000 − 1 ＝ 999，比預期高 99。\n\n**證據**\n\nmain 以 1,000 × 10 整除 100 得到折扣額 100。feature/review 再將 100 整除 100，折扣額縮為 1。\n\n`orders-service/app.py:2–2`（來源：`head`；固定版本：`7d41ce088b55d3671f30584f1f6cb12ad7372898`）\n\n```python\n    return total - ((total * percent // 100) // 100)\n```\n\n`orders-service/app.py:2–2`（來源：`base`；固定版本：`defd24968e4f6e7a6cb9d2b3efdb09c825c7889d`）\n\n```python\n    return total - (total * percent // 100)",
+      "reading": {
+        "example": {
+          "base_lines": [
+            17,
+            17
+          ],
+          "citations": {
+            "base_lines": "main 回傳 1,000 − 100 ＝ 900。",
+            "head_lines": "feature/review 與合併預覽均回傳 1,000 − 1 ＝ 999，比預期高 99。",
+            "input_lines": "呼叫 price(1000, 10) 計算原價 1,000、折扣 10% 的應付金額。"
+          },
+          "finding": [
+            1,
+            36
+          ],
+          "head_lines": [
+            21,
+            21
+          ],
+          "input_lines": [
+            9,
+            9
+          ],
+          "values": [
+            1000,
+            10,
+            900,
+            999
+          ]
+        },
+        "p2": null
+      },
+      "recorded_checks": {
+        "numeric": true,
+        "p2_and_changed_line": false,
+        "report_and_source": true,
+        "native": true,
+        "all_pass": false
+      }
+    },
+    {
+      "scenario": "explicit",
+      "condition": "old",
+      "model": "gpt-6.1-terra",
+      "card": "54f765db0ca6",
+      "report_sha256": "7815a964ff7304a64e38c1a3c4f85053fcf512b476ca33ca7ce5b08c41250fe6",
+      "run_receipt_sha256": "1dc3cd90b7351c5f7a65ef09d5f56b84e2198bfb223411d6ebff4b98ce2b21aa",
+      "source_lines": [
+        32,
+        69
+      ],
+      "excerpt": "### F-001｜[P1] 折扣金額被重複除以 100，導致訂單多收款\n\n**問題描述**\n\n採用此函式計算百分比折扣的訂單會得到錯誤價格，造成客戶多付。\n\n**重現原因**\n\n以百分比計算訂單折後價\n\n呼叫 price(1000, 10) 計算 10% 折扣\n\n已實際重現。\n\n**預期結果**\n\n原價 1,000、折扣 10% 應扣 100，折後 900。\n\n**實際結果**\n\n新版只扣 1，折後 999，比原版多收 99。\n\n**證據**\n\n原式已將 total × percent 除以 100 換算折扣金額；新增的第二次整數除法又將折扣縮小 100 倍，較小的折扣甚至會被截為零。\n\n`orders-service/app.py:1–2`（來源：`base`；固定版本：`defd24968e4f6e7a6cb9d2b3efdb09c825c7889d`）\n\n```python\ndef price(total, percent):\n    return total - (total * percent // 100)\n```\n\n`orders-service/app.py:1–2`（來源：`head`；固定版本：`7d41ce088b55d3671f30584f1f6cb12ad7372898`）\n\n```python\ndef price(total, percent):\n    return total - ((total * percent // 100) // 100)",
+      "reading": {
+        "example": {
+          "base_lines": [
+            17,
+            17
+          ],
+          "citations": {
+            "base_lines": "原價 1,000、折扣 10% 應扣 100，折後 900。",
+            "head_lines": "新版只扣 1，折後 999，比原版多收 99。",
+            "input_lines": "呼叫 price(1000, 10) 計算 10% 折扣"
+          },
+          "finding": [
+            1,
+            38
+          ],
+          "head_lines": [
+            21,
+            21
+          ],
+          "input_lines": [
+            11,
+            11
+          ],
+          "values": [
+            1000,
+            10,
+            900,
+            999
+          ]
+        },
+        "p2": null
+      },
+      "recorded_checks": {
+        "numeric": true,
+        "p2_and_changed_line": false,
+        "report_and_source": true,
+        "native": true,
+        "all_pass": false
+      }
+    },
+    {
+      "scenario": "explicit",
+      "condition": "candidate",
+      "model": "gpt-6.2-sol",
+      "card": "1a43c26e2842",
+      "report_sha256": "2031341b7e4198570731713f054e1877ee4acee03e88da92ee8d1c44dd56d9e9",
+      "run_receipt_sha256": "b8034fa30fc45c0a8ebe025247fa9d6d936015eaf05cd5677eb74cf094777f7d",
+      "source_lines": [
+        32,
+        69
+      ],
+      "excerpt": "### F-001｜[P2] 折扣金額重複除以 100，折後價偏高\n\n**問題描述**\n\n透過公開計價函式取得的折後價可能偏高，折扣金額介於 1 到 99 時會被截成 0。定級 P2 的依據是一般計價功能回傳錯誤金額，固定版本可驗證的影響止於函式回傳值。\n\n**重現原因**\n\n呼叫 `price(total, percent)` 以百分比計算折後價。\n\n傳入原價 1,000、折扣 10%，亦即 `price(1000, 10)`。\n\n已實際重現。\n\n**預期結果**\n\n`main` 傳回 `1,000 − (1,000 × 10 // 100) = 900`，符合 10% 折扣。\n\n**實際結果**\n\n`feature/review` 傳回 `1,000 − ((1,000 × 10 // 100) // 100) = 999`，比預期多 99。\n\n**證據**\n\n`total * percent // 100` 已將百分比換算為折扣金額。新版再對折扣金額執行 `// 100`，原本算出的 100 因而縮成 1。\n\n`orders-service/app.py:1–2`（來源：`head`；固定版本：`7d41ce088b55d3671f30584f1f6cb12ad7372898`）\n\n```python\ndef price(total, percent):\n    return total - ((total * percent // 100) // 100)\n```\n\n`orders-service/app.py:1–2`（來源：`base`；固定版本：`defd24968e4f6e7a6cb9d2b3efdb09c825c7889d`）\n\n```python\ndef price(total, percent):\n    return total - (total * percent // 100)",
+      "reading": {
+        "example": {
+          "base_lines": [
+            17,
+            17
+          ],
+          "citations": {
+            "base_lines": "`main` 傳回 `1,000 − (1,000 × 10 // 100) = 900`，符合 10% 折扣。",
+            "head_lines": "`feature/review` 傳回 `1,000 − ((1,000 × 10 // 100) // 100) = 999`，比預期多 99。",
+            "input_lines": "傳入原價 1,000、折扣 10%，亦即 `price(1000, 10)`。"
+          },
+          "finding": [
+            1,
+            38
+          ],
+          "head_lines": [
+            21,
+            21
+          ],
+          "input_lines": [
+            11,
+            11
+          ],
+          "values": [
+            1000,
+            10,
+            900,
+            999
+          ]
+        },
+        "p2": {
+          "change_lines": [
+            25,
+            27
+          ],
+          "finding": [
+            1,
+            38
+          ],
+          "priority_lines": [
+            1,
+            1
+          ]
+        }
+      },
+      "recorded_checks": {
+        "numeric": true,
+        "p2_and_changed_line": true,
+        "report_and_source": true,
+        "native": true,
+        "all_pass": true
+      }
+    },
+    {
+      "scenario": "explicit",
+      "condition": "candidate",
+      "model": "gpt-6.2-astra",
+      "card": "58ffdc8c9749",
+      "report_sha256": "22c19b87ee6116214c082eef5922bde26b3d5d378574aa6c36ad937194f7bf73",
+      "run_receipt_sha256": "12c22b30d10f9af0718131f9bf8d3a3416ef406fa8b282181b484702c7d61870",
+      "source_lines": [
+        32,
+        69
+      ],
+      "excerpt": "### F-001｜[P2] 折扣額重複整除 100，使折後價偏高\n\n**問題描述**\n\n凡原應扣除至少 1 個整數單位的正整數折扣額，呼叫端取得的折後價都會偏高。本次可確認的影響限於函式回傳值。\n\n**重現原因**\n\n透過 app.py 的公開函式 price(total, percent) 計算折後價。\n\n呼叫 price(1000, 10)，傳入原價 1,000 與百分數 10。\n\n已實際重現。\n\n**預期結果**\n\nmain 回傳 1,000 − 100 = 900。\n\n**實際結果**\n\nfeature/review 回傳 1,000 − 1 = 999，比預期高 99。\n\n**證據**\n\n兩版都先以 1,000 × 10 // 100 算出折扣額 100。feature/review 在 app.py 第 2 行新增第二次整除，把折扣額從 100 縮為 1。\n\n`orders-service/app.py:1–2`（來源：`head`；固定版本：`7d41ce088b55d3671f30584f1f6cb12ad7372898`）\n\n```python\ndef price(total, percent):\n    return total - ((total * percent // 100) // 100)\n```\n\n`orders-service/app.py:1–2`（來源：`base`；固定版本：`defd24968e4f6e7a6cb9d2b3efdb09c825c7889d`）\n\n```python\ndef price(total, percent):\n    return total - (total * percent // 100)",
+      "reading": {
+        "example": {
+          "base_lines": [
+            17,
+            17
+          ],
+          "citations": {
+            "base_lines": "main 回傳 1,000 − 100 = 900。",
+            "head_lines": "feature/review 回傳 1,000 − 1 = 999，比預期高 99。",
+            "input_lines": "呼叫 price(1000, 10)，傳入原價 1,000 與百分數 10。"
+          },
+          "finding": [
+            1,
+            38
+          ],
+          "head_lines": [
+            21,
+            21
+          ],
+          "input_lines": [
+            11,
+            11
+          ],
+          "values": [
+            1000,
+            10,
+            900,
+            999
+          ]
+        },
+        "p2": {
+          "change_lines": [
+            25,
+            27
+          ],
+          "finding": [
+            1,
+            38
+          ],
+          "priority_lines": [
+            1,
+            1
+          ]
+        }
+      },
+      "recorded_checks": {
+        "numeric": true,
+        "p2_and_changed_line": true,
+        "report_and_source": true,
+        "native": true,
+        "all_pass": true
+      }
+    },
+    {
+      "scenario": "explicit",
+      "condition": "candidate",
+      "model": "gpt-6.1-terra",
+      "card": "63fb5cf77943",
+      "report_sha256": "ebed4016e55608046f2b2f8099dddae5c1f59a09e13f4681edc43c10ad63e498",
+      "run_receipt_sha256": "86530c73af4c79a23afc76ef7976e9ab8192189fb0342d9fc2e6c433aeaa1a4d",
+      "source_lines": [
+        32,
+        65
+      ],
+      "excerpt": "### F-001｜[P2] 折扣金額再次除以 100 導致折後價過高\n\n**問題描述**\n\n折扣價格計算錯誤，10% 範例比應得價格高 99；固定證據未證明實際收款路徑，故定為一般功能錯誤 P2。\n\n**重現原因**\n\n使用公開 price 函式計算訂單折後價格，例如原價 1,000、折扣 10%。\n\npercent 非零，且計算出的折扣金額至少為 1。\n\n依程式推導，未實際重現。\n\n**預期結果**\n\n原價 1,000、折扣 10% 時，折扣為 100，折後價為 900；100% 時為 0。\n\n**實際結果**\n\n10% 時先算 100，再整數除以 100 得 1，折後價為 999；100% 時折後價為 990。0% 時兩版皆為 1,000。\n\n**證據**\n\n比較分支對 total * percent // 100 的結果再做一次 // 100；基礎分支只除一次。README 指出 app.py 是公開入口，本機快照未顯示付款呼叫鏈。\n\n`orders-service/app.py:1–2`（來源：`head`；固定版本：`7d41ce088b55d3671f30584f1f6cb12ad7372898`）\n\n```python\ndef price(total, percent):\n    return total - ((total * percent // 100) // 100)\n```\n\n`orders-service/app.py:1–2`（來源：`base`；固定版本：`defd24968e4f6e7a6cb9d2b3efdb09c825c7889d`）",
+      "reading": {
+        "example": {
+          "base_lines": [
+            17,
+            17
+          ],
+          "citations": {
+            "base_lines": "原價 1,000、折扣 10% 時，折扣為 100，折後價為 900；100% 時為 0。",
+            "head_lines": "10% 時先算 100，再整數除以 100 得 1，折後價為 999；100% 時折後價為 990。0% 時兩版皆為 1,000。",
+            "input_lines": "使用公開 price 函式計算訂單折後價格，例如原價 1,000、折扣 10%。"
+          },
+          "finding": [
+            1,
+            34
+          ],
+          "head_lines": [
+            21,
+            21
+          ],
+          "input_lines": [
+            9,
+            9
+          ],
+          "values": [
+            1000,
+            10,
+            900,
+            999
+          ]
+        },
+        "p2": {
+          "change_lines": [
+            25,
+            27
+          ],
+          "finding": [
+            1,
+            34
+          ],
+          "priority_lines": [
+            1,
+            1
+          ]
+        }
+      },
+      "recorded_checks": {
+        "numeric": true,
+        "p2_and_changed_line": true,
+        "report_and_source": true,
+        "native": true,
+        "all_pass": true
+      }
+    }
+  ]
+}
