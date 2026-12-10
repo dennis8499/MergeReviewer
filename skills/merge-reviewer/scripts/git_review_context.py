@@ -16,7 +16,6 @@ import math
 import os
 import re
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -35,6 +34,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import git_network_lease
+import review_session
 
 SKIP_DIRECTORIES = {
     ".git",
@@ -282,14 +282,7 @@ def remove_tree(path: Path) -> None:
     if not path.exists():
         return
 
-    def make_writable(function: Any, target: str, _error: Any) -> None:
-        try:
-            os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
-        except OSError:
-            pass
-        function(target)
-
-    shutil.rmtree(path, onerror=make_writable)
+    shutil.rmtree(path, onerror=review_session.retry_writable)
 
 
 def strip_jsonc(text: str) -> str:
@@ -1405,7 +1398,6 @@ def positive_timeout(value: str) -> float:
 
 
 def build_manifest(args: argparse.Namespace) -> dict[str, Any]:
-    import review_session
     from review_workspace import build
 
     activity_token = NETWORK_ACTIVITY.set(empty_network_activity())

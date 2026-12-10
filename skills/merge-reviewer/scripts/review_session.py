@@ -147,14 +147,15 @@ def _owned_session(requested: str | Path) -> Path | None:
     return resolved
 
 
-def _remove_tree(path: Path) -> None:
-    def make_writable(function, target: str, _error) -> None:
-        try:
-            os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
-        except OSError:
-            pass
-        function(target)
+def retry_writable(function, target: str, _error) -> None:
+    try:
+        os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
+    except OSError:
+        pass
+    function(target)
 
+
+def _remove_tree(path: Path) -> None:
     # Keep the verified owner marker until every other child is gone. A pack
     # ACL failure must leave a session that the next cleanup can still own.
     marker = path / OWNER_FILE
@@ -165,7 +166,7 @@ def _remove_tree(path: Path) -> None:
             if child.name == OWNER_FILE:
                 continue
             if child.is_dir() and not _is_link(child):
-                shutil.rmtree(child, onerror=make_writable)
+                shutil.rmtree(child, onerror=retry_writable)
             else:
                 remove = child.rmdir if os.name == "nt" and _is_link(child) and child.is_dir() else child.unlink
                 try:
@@ -173,7 +174,7 @@ def _remove_tree(path: Path) -> None:
                 except OSError:
                     if _is_link(child):
                         raise  # Never chmod the target of a link/junction.
-                    make_writable(lambda target: remove(), str(child), None)
+                    retry_writable(lambda target: remove(), str(child), None)
         marker.unlink()
         path.rmdir()
     except OSError as exc:
