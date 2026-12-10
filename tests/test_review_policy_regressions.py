@@ -16,6 +16,7 @@ import review_authoring
 import review_coordinator as coordinator
 import review_dependencies
 import review_flow
+import review_policy
 import review_runtime
 
 
@@ -24,7 +25,9 @@ def citation(manifest, source, path):
     return {"repo": seed["id"], "source": source, "path": path, "ref": seed["sources"][source]["ref"]}
 
 
+@mock.patch.object(review_policy, "VERSION", review_policy.OVERRIDE_VERSION)
 class ReviewPolicyRegressions(ReviewFixture):
+    """Replay captured v2 dependency obligations and decisions."""
     def write_commit(self, files, message):
         for name, value in files.items():
             if value is None:

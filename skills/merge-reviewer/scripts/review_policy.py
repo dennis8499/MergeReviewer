@@ -8,13 +8,21 @@ import review_coordinator as coordination
 import review_runtime
 
 LEGACY_VERSION = "review-agent/v1"
-VERSION = "review-agent/v2"
+OVERRIDE_VERSION = "review-agent/v2"
+ASSESSMENT_VERSION = "review-agent/v3"
+VERSION = ASSESSMENT_VERSION
+SUPPORTED_VERSIONS = (LEGACY_VERSION, OVERRIDE_VERSION, ASSESSMENT_VERSION)
 RULES = Path(__file__).resolve().parent.parent / "references" / "review-rules.md"
 INPUT_FIELDS = ("review_policy", "dependency_candidates", "dependency_no_fetch")
 
 
 class EvidenceVersionError(ValueError):
     """This session was captured with a different development helper."""
+
+
+def requires_dependency_assessment(manifest):
+    policy = manifest.get("review_policy")
+    return isinstance(policy, dict) and policy.get("version") == ASSESSMENT_VERSION
 
 
 def require_supported_evidence(manifest):
@@ -52,7 +60,7 @@ def verify(context, manifest):
         raise ValueError("Frozen review inputs differ from the captured session")
 
     policy = manifest["review_policy"]
-    if policy["version"] not in (LEGACY_VERSION, VERSION):
+    if policy["version"] not in SUPPORTED_VERSIONS:
         raise ValueError("Unsupported frozen review policy")
     rules = review_runtime.load_view(context, policy["artifact"])["rules"]
     if hashlib.sha256(rules.encode("utf-8")).hexdigest() != policy["sha256"]:

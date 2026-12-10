@@ -91,6 +91,13 @@ HTTPX_TEST = ("import unittest\n\nfrom starlette.testclient import TestClient\n\
               "    def test_health(self):\n"
               "        with TestClient(app) as client:\n"
               "            self.assertEqual('ok', client.get('/health').text)\n")
+HTTPX_CI = (
+    "name: Test\non: [push]\njobs:\n  unit:\n    runs-on: ubuntu-latest\n    steps:\n"
+    "      - uses: actions/checkout@v5\n      - uses: actions/setup-python@v6\n"
+    "        with:\n          python-version: '3.12'\n"
+    "      - run: python -m pip install -r requirements.txt\n"
+    "      - run: python -m unittest discover\n"
+)
 
 
 def build_httpx_case(repo, case):
@@ -102,14 +109,9 @@ def build_httpx_case(repo, case):
         "async def health(request):\n"
         "    return PlainTextResponse('ok')\n\n"
         "app = Starlette(routes=[Route('/health', health)])\n")
+    quality_fixture.write(repo, ".github/workflows/test.yml", HTTPX_CI)
     if usage_only:
         quality_fixture.write(repo, "requirements.txt", "httpx==0.28.0\nstarlette==0.36.3\n")
-        quality_fixture.write(repo, ".github/workflows/test.yml",
-            "name: Test\non: [push]\njobs:\n  unit:\n    runs-on: ubuntu-latest\n    steps:\n"
-            "      - uses: actions/checkout@v5\n      - uses: actions/setup-python@v6\n"
-            "        with:\n          python-version: '3.12'\n"
-            "      - run: python -m pip install -r requirements.txt\n"
-            "      - run: python -m unittest discover\n")
     else:
         quality_fixture.write(repo, "test_app.py", HTTPX_TEST)
         quality_fixture.write(repo, "requirements.txt", "httpx==0.27.2\nstarlette==0.36.3\n")

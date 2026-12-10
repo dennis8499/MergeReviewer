@@ -16,8 +16,9 @@ import contract_boundary
 import report_publication
 import review_dependencies
 import review_policy
-from review_validation import (OWNERS, captured_blob, comparison_left_sources, contract_has_impact_anchor,
-                               dependency_evidence_matches, dependency_review_status,
+from review_validation import (ASSESSMENT_EVIDENCE, OWNERS, captured_blob, comparison_left_sources, contract_has_impact_anchor,
+                               dependency_assessment_evidence_errors, dependency_evidence_matches, dependency_review_status,
+                               dependency_usage_sources,
                                fixed_dependency_version, required_dependency_locations,
                                coverage_impact_errors, coverage_reason, completion_preview,
                                evidence_within_involved_repos, finding_evidence_errors, pending_confirmation_errors,
@@ -710,6 +711,8 @@ def _validate(draft, manifest, context, api):
     dependency_errors, dependency_gaps, dependency_rows = dependency_review_status(draft, manifest)
     for path, message in dependency_errors:
         draft_require(False, f"{path}: {message}")
+    structured_dependencies = review_policy.requires_dependency_assessment(manifest)
+    review_sources = dependency_usage_sources(repos, selected) if structured_dependencies else {}
     for candidate in manifest.get("dependency_candidates", []):
         row = dependency_rows.get(candidate["id"])
         if row is None:
@@ -719,6 +722,13 @@ def _validate(draft, manifest, context, api):
         if row.get("status") != "pending":
             draft_require(dependency_evidence_matches(keys, candidate, selected),
                           "dependency evidence needs a changed dependency path and its fixed comparison source")
+        if structured_dependencies:
+            for path, message in dependency_assessment_evidence_errors(
+                row, f"draft.dependency_reviews.{candidate['id']}",
+                evidence=lambda items, _path: [evidence(item) for item in items],
+                searches=searches, involved=involved, candidate=candidate, selected=selected, review_sources=review_sources,
+            ):
+                draft_require(False, f"{path}: {message}")
 
     findings = []
     fingerprints, last_priority = set(), -1
@@ -825,6 +835,8 @@ def report_summary(summary):
 
 
 def render(result, manifest):
+    structured_dependencies = review_policy.requires_dependency_assessment(manifest)
+
     def mark(value):
         text = redact(value)
         fence = "`" * max(1, max((len(run) + 1 for run in re.findall(r"`+", text)), default=1))
@@ -835,6 +847,30 @@ def render(result, manifest):
 
     def dependency_label(candidate):
         return mark(candidate.get("package") or "、".join(candidate["paths"]))
+
+    def assessment_lines(assessment, indent):
+        if not isinstance(assessment, dict):
+            return []
+        outcome = {"affected": "觸發缺陷", "not-affected": "已排除觸發",
+                   "no-relevant-issue": "所查範圍未見相關問題"}.get(assessment.get("outcome"))
+        trigger = assessment.get("trigger")
+        details = []
+        if outcome or trigger:
+            finding = assessment.get("finding_id")
+            related = f" [{finding}](#finding-{finding})" if finding and outcome == "觸發缺陷" else ""
+            details.append(f"{indent}- {'。'.join(cell(value) for value in (outcome, trigger) if value)}{related}")
+        for source in assessment.get("sources", []):
+            details.append(f"{indent}- {cell(source['kind'])} · {cell(source['scope'])} <{redact(source['url'])}>")
+        labels = ("使用條件", "套件來源", "版本依據")
+        for field, label in zip(ASSESSMENT_EVIDENCE, labels):
+            for item in assessment.get(field, []):
+                first, last = item.get("line_start"), item.get("line_end")
+                location = item["path"] if first is None else f"{item['path']}:{first}–{last}"
+                details.append(f"{indent}- {label} {mark(item['repo'] + '/' + location)} · "
+                               f"{mark(item['source'])} · {mark(item['ref'])}")
+        if ids := assessment.get("search_ids"):
+            details.append(f"{indent}- 使用條件搜尋 {'、'.join(mark(identifier) for identifier in ids)}")
+        return details
 
     def optional(finding, field):
         return finding.get(field) or "未提供"
@@ -1015,13 +1051,22 @@ def render(result, manifest):
                 link = f' [{question}](#pending-{question}) <a id="dependency-{identifier}"></a>'
             lines.append(f"- {identifier} {label}（{mark(candidate['target'])}） {status}{link}")
             if candidate["kind"] == "package":
-                before = fixed_dependency_version(candidate["before"]) or row.get("before_version") or (candidate["before"] or {}).get("version")
-                after = fixed_dependency_version(candidate["after"]) or row.get("after_version") or (candidate["after"] or {}).get("version")
+                ecosystem = candidate.get("ecosystem") if structured_dependencies else None
+                versions = []
+                for side in ("before", "after"):
+                    detail = candidate[side]
+                    resolved = fixed_dependency_version(detail, ecosystem=ecosystem)
+                    declaration = (detail or {}).get("version")
+                    if structured_dependencies and detail is not None and resolved is None:
+                        declared = f"（宣告 {mark(declaration)}）" if declaration else ""
+                        versions.append(f"生效版本待確認{declared}")
+                    else:
+                        versions.append(mark(resolved or row.get(side + "_version") or declaration or "未指定"))
                 group = candidate["group"]
                 if isinstance(group, list):
                     group = " / ".join(value for value in group if value)
                 scope = f"（{mark(group)}）" if group else ""
-                lines.append(f"  - {mark(before or '未指定')} → {mark(after or '未指定')}{scope}")
+                lines.append(f"  - {versions[0]} → {versions[1]}{scope}")
                 before_path = (candidate["before"] or {}).get("local_path")
                 after_path = (candidate["after"] or {}).get("local_path")
                 if before_path or after_path:
@@ -1031,7 +1076,12 @@ def render(result, manifest):
             for package in row.get("package_changes", []) if candidate["kind"] == "file" and row.get("status") == "reviewed" else []:
                 lines.append(f"  - {mark(package['package'])} {mark(package.get('before_version') or '未指定')}"
                              f" → {mark(package.get('after_version') or '未指定')}。{cell(package['reason'])}")
-            if row.get("method") == "upstream" and row.get("status") == "reviewed":
+                if structured_dependencies:
+                    lines.extend(assessment_lines(package.get("assessment"), "    "))
+            if structured_dependencies:
+                if row.get("status") in ("reviewed", "pending"):
+                    lines.extend(assessment_lines(row.get("assessment"), "  "))
+            elif row.get("method") == "upstream" and row.get("status") == "reviewed":
                 lines.extend(f"  - <{redact(url)}>" for url in row["upstream_urls"])
         lines.append("")
     lines.extend(["### 固定版本", "", "| Repo | 角色 | 來源 | 完整 SHA |", "| --- | --- | --- | --- |"])
@@ -1055,12 +1105,18 @@ def render(result, manifest):
     lines.extend(["", "### 逐檔覆蓋", "", "| Repo／路徑 | 來源 | 狀態 | 判定與證據 |", "| --- | --- | --- | --- |"])
     for row in result["coverage"]:
         repo = repository(manifest, row["repo"])
-        evidence = "; ".join(f"{entry['source']}@{entry['ref']}" +
-                             (f":{entry['line_start']}–{entry['line_end']}" if entry.get("line_start") is not None else "")
-                             for entry in row.get("evidence", []))
+        citations = []
+        for entry in row.get("evidence", []):
+            reference = f"{entry['source']}@{entry['ref']}"
+            if entry.get("line_start") is not None:
+                reference += f":{entry['line_start']}–{entry['line_end']}"
+            if structured_dependencies and (entry["repo"], entry["path"]) != (row["repo"], row["path"]):
+                support = repository(manifest, entry["repo"])
+                reference = f"{support['name']}/{entry['path']} {reference}"
+            citations.append(reference)
         lines.append("| " + " | ".join(cell(value) for value in
                      (repo["name"] + "/" + row["path"], row["source"], row["status"],
-                       (coverage_reason(row) + " " + evidence).strip() or "未提供")) + " |")
+                       (coverage_reason(row) + " " + "; ".join(citations)).strip() or "未提供")) + " |")
     if not result["coverage"]:
         lines.append("| 無必要變更路徑 | — | — | — |")
     lines.extend(["", "### 功能鏈與 Repo 判定", ""])

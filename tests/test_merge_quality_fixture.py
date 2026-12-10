@@ -137,8 +137,9 @@ class MergeQualityFixtureTests(unittest.TestCase):
                         self.assertEqual(900, old["price"](1000, 10))
                         self.assertEqual(999, new["price"](1000, 10))
                     elif case == "p3":
-                        self.assertEqual("3 orders", old["label"](3))
-                        self.assertEqual("0 orders", new["label"](3))
+                        self.assertEqual("3 orders (archived)", old["label"](3, archived=True))
+                        self.assertEqual("3 orders (current)", new["label"](3, archived=True))
+                        self.assertEqual(old["label"](3), new["label"](3))
                     elif case == "outflow":
                         consumer = namespace((Path(source["workspace"]) / "billing-consumer/consumer.py").read_text(encoding="utf-8"))
                         self.assertEqual("invoice.created", consumer["TOPIC"])

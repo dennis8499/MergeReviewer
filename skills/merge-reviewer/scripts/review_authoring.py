@@ -5,6 +5,7 @@ import copy
 
 import contract_boundary
 import review_runtime
+from review_validation import ASSESSMENT_EVIDENCE
 
 SCHEMA = "merge-reviewer-authoring/v1"
 RESULT = "merge-reviewer-workspace-result/v3"
@@ -115,6 +116,20 @@ def expand(draft, manifest, context):
             if isinstance(row.get("evidence"), list):
                 row["evidence"] = [citation(item, pointer + f"/evidence/{i}")
                                    for i, item in enumerate(row["evidence"])]
+            if field == "dependency_reviews":
+                details = [(pointer, row)]
+                packages = row.get("package_changes")
+                if isinstance(packages, list):
+                    details.extend((f"{pointer}/package_changes/{i}", item)
+                                   for i, item in enumerate(packages) if isinstance(item, dict))
+                for detail_pointer, detail in details:
+                    assessment = detail.get("assessment")
+                    if not isinstance(assessment, dict):
+                        continue
+                    for name in ASSESSMENT_EVIDENCE:
+                        if isinstance(assessment.get(name), list):
+                            assessment[name] = [citation(item, f"{detail_pointer}/assessment/{name}/{i}")
+                                                for i, item in enumerate(assessment[name])]
             if field == "impact_coverage" and row.get("evidence"):
                 first = row["evidence"][0]
                 if isinstance(first, dict):

@@ -22,7 +22,7 @@ $merge-reviewer 審查 OrderService 的 main 與 feature/payment
 ## 審查與報告
 
 - **範圍。** 單 Repo 檢查該 Repo 的差異及相關呼叫端。多 Repo 沿 API、事件、資料和套件契約查證受影響的消費端。[契約邊界](skills/merge-reviewer/references/contract-boundaries.md)
-- **套件。** 按實際版本及平台檢查編譯、相依還原與執行。允許連網時，以 Web Search 開啟官方上游資料；`--no-fetch` 使用本機證據。[套件查核](skills/merge-reviewer/references/dependency-review.md)
+- **套件。** 按生效版本及平台檢查編譯、相依還原與執行。允許連網時以 Web Search 開啟官方上游資料，將觸發條件對照固定呼叫端或 CI。`--no-fetch` 使用本機證據。[套件查核](skills/merge-reviewer/references/dependency-review.md)
 - **交付。** 報告存於選定 Repo 的 `review-reports/`，列出固定分支、優先程度、差異行、影響與缺口。用 request ID 續作或查詢發布結果。[操作指引](skills/merge-reviewer/references/session-workflow.md) · [報告格式](skills/merge-reviewer/references/report-style.md)
 
 ## 驗證

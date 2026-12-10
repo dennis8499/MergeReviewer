@@ -19,7 +19,11 @@ class QualityFixtureTests(unittest.TestCase):
                 exec((repo / "app.py").read_text(encoding="utf-8"), code)
                 self.assertTrue((root / case / "oracle.json").is_file())
                 self.assertFalse((Path(fixture["workspace"]) / "oracle.json").exists())
-                if case in ("p1", "gap"):
+                if case == "p1":
+                    with self.assertRaises(KeyError):
+                        code["checkout"](12, "invoice")
+                    self.assertEqual(12, code["checkout"](12, "card"))
+                elif case == "gap":
                     with self.assertRaises(KeyError):
                         code["checkout"](12)
                 else:

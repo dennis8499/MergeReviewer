@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import hashlib
 from urllib.parse import urlsplit
-from dependency_versions import npm_satisfies, nuget_satisfies, pip_pin_matches
+from dependency_formats import SEMVER, VERSION
+from dependency_versions import npm_satisfies, nuget_satisfies, nuget_version, pip_pin_matches, pip_version
+import review_policy
 import review_runtime
 
 
@@ -11,6 +13,17 @@ OWNERS = {"開發", "維運設定", "QA"}
 PENDING_TEXT_FIELDS = ("title", "reason", "missing_evidence", "verification")
 PENDING_FIELDS = {"id", *PENDING_TEXT_FIELDS, "owner", "related_changes", "evidence", "dependency_candidate_id"}
 DECLARED_RANGES = {"npm": npm_satisfies, "nuget": nuget_satisfies}
+ASSESSMENT_ORIGINS = ("public", "private", "local", "unknown")
+ASSESSMENT_OUTCOMES = ("affected", "not-affected", "no-relevant-issue")
+UPSTREAM_SOURCE_KINDS = ("release-notes", "migration-guide", "issue", "issue-tracker", "advisory", "versioned-source", "metadata")
+ASSESSMENT_EVIDENCE = ("usage_evidence", "origin_evidence", "version_evidence")
+REGISTRY_METADATA_PATHS = {
+    "npmjs.com": ("/package/",), "registry.npmjs.org": ("/",),
+    "pypi.org": ("/project/", "/simple/", "/pypi/"), "pypi.python.org": ("/pypi/", "/simple/"),
+    "central.sonatype.com": ("/artifact/",), "mvnrepository.com": ("/artifact/",),
+    "repo.maven.apache.org": ("/maven2/",), "repo1.maven.org": ("/maven2/",),
+    "plugins.gradle.org": ("/plugin/",),
+}
 
 
 def pending_confirmation_errors(items, expected):
@@ -94,10 +107,21 @@ def public_source_url(value):
         return False
 
 
-def fixed_dependency_version(side):
-    if side is not None and (side["basis"] in ("locked", "pinned") or side.get("local_path")):
+def fixed_dependency_version(side, *, ecosystem=None):
+    if side is None or changing_snapshot(ecosystem, side["version"]):
+        return None
+    if (side["basis"] in ("locked", "pinned") or side.get("local_path")
+            or side["basis"] == "declared" and ecosystem == "python"):
         return side["version"]
     return None
+
+
+def changing_snapshot(ecosystem, version):
+    return ecosystem in ("maven", "gradle") and bool(version and version.upper().endswith("-SNAPSHOT"))
+
+
+def dependency_is_local(versions):
+    return bool(versions) and all(version.get("local_path") for version in versions)
 
 
 def missing_dependency_reviews(candidates, answered):
@@ -108,6 +132,198 @@ def missing_dependency_reviews(candidates, answered):
             label = candidate.get("package") or "、".join(candidate["paths"])
             missing.append({"id": identifier, "reason": f"{identifier} {label} 尚未查核。"})
     return missing
+
+
+def dependency_details(row):
+    """A file review records a separate assessment for each identified package."""
+    packages = row.get("package_changes")
+    if row.get("status") == "reviewed" and isinstance(packages, list) and packages:
+        for index, package in enumerate(packages):
+            if isinstance(package, dict):
+                yield f".package_changes[{index}]", package
+    else:
+        yield "", row
+
+
+def text_present(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def upstream_source_valid(source):
+    return (isinstance(source, dict) and public_source_url(source.get("url"))
+            and source.get("kind") in UPSTREAM_SOURCE_KINDS and text_present(source.get("scope")))
+
+
+def substantive_upstream_source(source):
+    parsed = urlsplit(source["url"])
+    # A registry listing remains metadata even when the draft gives it another label.
+    host, path = parsed.hostname.removeprefix("www."), parsed.path.casefold()
+    nuget_listing = (host == "nuget.org" or host.endswith(".nuget.org")) and (
+        path.startswith("/packages/") or host == "api.nuget.org")
+    return source["kind"] != "metadata" and not nuget_listing and not path.startswith(REGISTRY_METADATA_PATHS.get(host, ()))
+
+
+def exact_package_version(ecosystem, version):
+    if not isinstance(version, str) or changing_snapshot(ecosystem, version):
+        return False
+    if ecosystem == "python":
+        return pip_version(version) is not None
+    if ecosystem == "nuget":
+        try:
+            return nuget_version(version) is not None
+        except ValueError:
+            return False
+    return bool((SEMVER if ecosystem == "npm" else VERSION).fullmatch(version))
+
+
+def dependency_assessment_errors(row, candidate, place, *, online, finding_ids):
+    reviewed = row["status"] == "reviewed"
+    if reviewed and candidate["kind"] == "file" and row.get("assessment") is not None:
+        yield place + ".assessment", "a reviewed file needs assessments on its package changes"
+    links = set()
+    needs_upstream = False
+    versions = [candidate[side] for side in ("before", "after") if candidate.get(side) is not None]
+    local_candidate = dependency_is_local(versions)
+    for suffix, detail in dependency_details(row):
+        assessment = detail.get("assessment")
+        assessment_path = place + suffix + ".assessment"
+        if not reviewed and assessment is None:
+            continue
+        if not isinstance(assessment, dict):
+            yield assessment_path, "dependency review needs a compatibility assessment"
+            continue
+        origin = assessment.get("origin")
+        if origin not in (ASSESSMENT_ORIGINS[:-1] if reviewed else ASSESSMENT_ORIGINS):
+            yield assessment_path + ".origin", "dependency assessment needs a confirmed package origin"
+        if local_candidate and origin == "public":
+            yield assessment_path + ".origin", "a captured local dependency needs local evidence"
+        upstream = reviewed and online and origin == "public"
+        needs_upstream |= upstream
+        sources = assessment.get("sources", [])
+        if not isinstance(sources, list) or not all(upstream_source_valid(source) for source in sources):
+            yield assessment_path + ".sources", "upstream sources need public URLs, source types and checked scope"
+        elif sources and (not online or origin != "public" or local_candidate):
+            yield assessment_path + ".sources", "upstream sources need online scope and a public package"
+        else:
+            links.update(source["url"] for source in sources)
+            if upstream and not any(substantive_upstream_source(source) for source in sources):
+                yield assessment_path + ".sources", "dependency assessment needs a version-relevant upstream source beyond registry metadata"
+        for field in (*ASSESSMENT_EVIDENCE, "search_ids"):
+            if not isinstance(assessment.get(field, []), list):
+                yield assessment_path + "." + field, "dependency assessment evidence must be an array"
+        if not reviewed:
+            if assessment.get("trigger") is not None and not text_present(assessment["trigger"]):
+                yield assessment_path + ".trigger", "dependency trigger must be nonempty text"
+            for field in ("outcome", "finding_id", "version_independent"):
+                if assessment.get(field) is not None:
+                    yield assessment_path + "." + field, "pending assessments save provisional evidence without a conclusion"
+            continue
+        outcome = assessment.get("outcome")
+        if outcome not in ASSESSMENT_OUTCOMES or (outcome == "no-relevant-issue" and not upstream):
+            yield assessment_path + ".outcome", "dependency assessment needs an applicable conclusion"
+        if not text_present(assessment.get("trigger")):
+            yield assessment_path + ".trigger", "dependency assessment needs the checked usage or trigger"
+        if not (assessment.get("usage_evidence") or assessment.get("search_ids")):
+            yield assessment_path + ".usage_evidence", "dependency assessment needs fixed usage evidence or a fixed search"
+        if origin in ("local", "private") and not (local_candidate or assessment.get("origin_evidence")):
+            yield assessment_path + ".origin_evidence", "nonpublic dependency needs frozen origin evidence"
+        finding_id = assessment.get("finding_id")
+        if outcome == "affected" and (not isinstance(finding_id, str) or finding_id not in finding_ids):
+            yield assessment_path + ".finding_id", "affected dependency needs its saved finding"
+        if finding_id is not None and outcome != "affected":
+            yield assessment_path + ".finding_id", "only an affected dependency links a finding"
+        independent = assessment.get("version_independent", False)
+        if type(independent) is not bool or (independent and outcome != "not-affected"):
+            yield assessment_path + ".version_independent", "only a version-independent exclusion can omit effective versions"
+        if candidate["kind"] == "file":
+            for field in ("before_version", "after_version"):
+                if detail.get(field) is not None and not exact_package_version(candidate.get("ecosystem"), detail[field]):
+                    yield place + suffix + "." + field, "manual package assessment needs an exact effective version"
+        elif independent is not True and any(
+            fixed_dependency_version(version, ecosystem=candidate.get("ecosystem")) is None for version in versions
+        ):
+            yield assessment_path, "version-dependent conclusion needs fixed effective versions; save as pending"
+    if reviewed and row.get("method") != ("upstream" if needs_upstream else "local"):
+        yield place + ".method", "dependency method must match each package origin and online scope"
+    legacy_links = row.get("upstream_urls", [])
+    if (not isinstance(legacy_links, list) or not all(public_source_url(url) for url in legacy_links)
+            or (legacy_links and set(legacy_links) != links)):
+        yield place + ".upstream_urls", "dependency URLs must match the assessment sources"
+
+
+def dependency_usage_sources(repos, selected):
+    acceptable = {repo: {record.get("review_source")} for repo, record in repos.items()}
+    record = repos.get(selected, {})
+    sources = record.get("sources", {})
+    merge_preview = record.get("native", {}).get("merge_preview") or {}
+    if merge_preview.get("status") == "clean" and (preview := sources.get("merge-preview")):
+        acceptable[selected] = {"merge-preview"}
+        if preview.get("tree_sha") and preview["tree_sha"] == sources.get("head", {}).get("tree_sha"):
+            acceptable[selected].add("head")
+    return acceptable
+
+
+def distinct_dependency_context(items, declarations):
+    """A version declaration alone does not prove origin or application use."""
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        same_file = [declaration for declaration in declarations if (
+            item.get("repo"), item.get("path")) == (declaration.get("repo"), declaration.get("path"))]
+        if not same_file:
+            return True
+        first, last = item.get("line_start"), item.get("line_end")
+        if line_interval_valid(first, last) and all(
+            line_interval_valid(ref.get("line_start"), ref.get("line_end"))
+            and (last < ref["line_start"] or first > ref["line_end"]) for ref in same_file
+        ):
+            return True
+    return False
+
+
+def dependency_assessment_evidence_errors(row, place, *, evidence, searches, involved, candidate, selected, review_sources):
+    """Check assessment references using the caller's frozen-evidence reader."""
+    declarations = row.get("evidence", [])
+    declarations = [item for item in declarations if isinstance(item, dict) and item.get("repo") == selected
+                    and item.get("path") in candidate["paths"]] if isinstance(declarations, list) else []
+    local_candidate = dependency_is_local([candidate[side] for side in ("before", "after") if candidate.get(side) is not None])
+    reviewed = row.get("status") == "reviewed"
+    for suffix, detail in dependency_details(row):
+        assessment = detail.get("assessment")
+        if not isinstance(assessment, dict):
+            continue
+        path = place + suffix + ".assessment"
+        final_usage = False
+        for field in ASSESSMENT_EVIDENCE:
+            items = assessment.get(field, [])
+            if not isinstance(items, list):
+                continue  # The shared shape validator reports this field.
+            keys = evidence(items, path + "." + field)
+            if not evidence_within_involved_repos(keys, involved):
+                yield path + "." + field, "dependency evidence cannot expand excluded Repos"
+            if field == "usage_evidence":
+                final_items = [item for item in items if isinstance(item, dict)
+                               and isinstance(item.get("repo"), str) and isinstance(item.get("source"), str)
+                               and item["source"] in review_sources.get(item["repo"], ())]
+                final_usage = bool(keys) and distinct_dependency_context(final_items, declarations)
+            if (field == "origin_evidence" and reviewed and assessment.get("origin") in ("local", "private")
+                    and not local_candidate and keys and not distinct_dependency_context(items, declarations)):
+                yield path + "." + field, "nonpublic origin evidence must go beyond the package declaration"
+            if field == "version_evidence" and reviewed and candidate["kind"] == "file":
+                sides = [source for repo, source, _ in keys if repo == selected and source in candidate["sources"]]
+                for version, source in zip(("before_version", "after_version"), candidate["sources"]):
+                    if detail.get(version) is not None and source not in sides:
+                        yield path + "." + field, "manual package version needs evidence from its fixed comparison side"
+        ids = assessment.get("search_ids", [])
+        if isinstance(ids, list):
+            for index, identifier in enumerate(ids):
+                record = searches.get(identifier) if isinstance(identifier, str) else None
+                if not (record and record.get("status") == "complete" and record.get("repo") in involved):
+                    yield f"{path}.search_ids[{index}]", "dependency usage search needs a completed fixed search in an involved Repo"
+                elif record.get("source") in review_sources.get(record["repo"], ()):
+                    final_usage = True
+        if reviewed and not final_usage:
+            yield path + ".usage_evidence", "dependency usage needs fixed review evidence beyond the package declaration"
 
 
 def dependency_review_status(draft, manifest):
@@ -134,8 +350,10 @@ def dependency_review_status(draft, manifest):
         else:
             pending[identifier] = index
 
-    def has_text(value):
-        return isinstance(value, str) and bool(value.strip())
+    structured = review_policy.requires_dependency_assessment(manifest)
+    findings = draft.get("findings", [])
+    finding_ids = {row["id"] for row in (findings if isinstance(findings, list) else [])
+                   if isinstance(row, dict) and isinstance(row.get("id"), str)}
 
     for index, row in enumerate(values):
         place = f"{path}[{index}]"
@@ -149,7 +367,7 @@ def dependency_review_status(draft, manifest):
         if status not in ("reviewed", "unchanged", "pending"):
             errors.append((place + ".status", "dependency review needs reviewed, unchanged or pending status"))
             continue
-        if not has_text(row.get("reason")):
+        if not text_present(row.get("reason")):
             errors.append((place + ".reason", "dependency review needs a concrete conclusion or missing evidence"))
         if (identifier in pending) != (status == "pending"):
             errors.append((place + ".status", "pending dependency review and pending confirmation must agree"))
@@ -163,41 +381,51 @@ def dependency_review_status(draft, manifest):
         for side in ("before", "after"):
             field = side + "_version"
             supplied = row.get(field)
-            if supplied is not None and not has_text(supplied):
+            if supplied is not None and not text_present(supplied):
                 errors.append((place + "." + field, "dependency version must be nonempty text or null"))
                 continue
             if candidate["kind"] != "package" or status not in ("reviewed", "pending"):
                 continue
             fixed = candidate[side]
-            version = fixed_dependency_version(fixed)
+            version = fixed_dependency_version(fixed, ecosystem=candidate.get("ecosystem") if structured else None)
             if fixed is None:
                 valid = supplied is None
             elif supplied is None:
-                valid = status == "pending" or version is not None
+                assessment = row.get("assessment")
+                valid = status == "pending" or version is not None or (
+                    structured and isinstance(assessment, dict) and assessment.get("version_independent") is True)
+            elif structured and status == "reviewed" and version is None:
+                valid = False
             elif candidate.get("ecosystem") == "python" and fixed["basis"] in ("pinned", "declared"):
-                valid = pip_pin_matches(fixed["version"], supplied)
+                valid = (pip_version(fixed["version"]) == pip_version(supplied)
+                         if structured else pip_pin_matches(fixed["version"], supplied))
             elif accepts_version and fixed["basis"] == "unresolved" and fixed["version"] is not None:
                 valid = accepts_version(fixed["version"], supplied) is True
             else:
                 valid = version is None or supplied == version
             if not valid:
                 errors.append((place + "." + field, "dependency version must match the fixed evidence or be confirmed"))
+        if structured and status in ("reviewed", "pending"):
+            errors.extend(dependency_assessment_errors(row, candidate, place,
+                          online=manifest.get("dependency_no_fetch") is False, finding_ids=finding_ids))
         if status != "reviewed":
             continue
         method = row.get("method")
         links = row.get("upstream_urls", [])
         if method not in ("local", "upstream"):
             errors.append((place + ".method", "a reviewed dependency needs local or upstream verification"))
-        if (not isinstance(links, list) or not all(public_source_url(url) for url in links)
-                or (method == "upstream" and (not links or manifest.get("dependency_no_fetch") is not False))
-                or (method == "local" and links)):
+        if not structured and (not isinstance(links, list) or not all(public_source_url(url) for url in links)
+                               or (method == "upstream" and (not links or manifest.get("dependency_no_fetch") is not False))
+                               or (method == "local" and links)):
             errors.append((place + ".upstream_urls", "upstream verification needs online scope and public source URLs"))
         if candidate["kind"] == "file":
             packages = row.get("package_changes")
             if not isinstance(packages, list) or not packages or any(
-                not isinstance(item, dict) or not has_text(item.get("package")) or not has_text(item.get("reason"))
-                or not all(item.get(key) is None or has_text(item.get(key)) for key in ("before_version", "after_version"))
-                or not any(has_text(item.get(key)) for key in ("before_version", "after_version")) for item in packages
+                not isinstance(item, dict) or not text_present(item.get("package")) or not text_present(item.get("reason"))
+                or not all(item.get(key) is None or text_present(item.get(key)) for key in ("before_version", "after_version"))
+                or not (any(text_present(item.get(key)) for key in ("before_version", "after_version"))
+                        or structured and isinstance(item.get("assessment"), dict)
+                        and item["assessment"].get("version_independent") is True) for item in packages
             ):
                 errors.append((place + ".package_changes", "file dependency review needs the identified packages, versions and conclusions"))
 

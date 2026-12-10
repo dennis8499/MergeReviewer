@@ -22,6 +22,7 @@ TYPES = {"line_start": "integer", "line_end": "integer", "around_line": "integer
 def author_update_schema():
     """Describe keyed partial updates, with explicit complete-row examples."""
     import review_author_operation as author
+    from review_validation import ASSESSMENT_EVIDENCE, ASSESSMENT_ORIGINS, ASSESSMENT_OUTCOMES, UPSTREAM_SOURCE_KINDS
     from workspace_report import OWNERS, PRIORITIES
 
     text = {"type": "string"}
@@ -42,6 +43,13 @@ def author_update_schema():
     citation = {"oneOf": [compact_citation, full_citation]}
     evidence = {"type": "array", "items": citation}
     version = {"type": ["string", "null"], "minLength": 1}
+    assessment = {"type": ["object", "null"], "properties": {
+        "origin": {"enum": list(ASSESSMENT_ORIGINS)}, "outcome": {"enum": list(ASSESSMENT_OUTCOMES)},
+        "trigger": text, "finding_id": text, "version_independent": {"type": "boolean"},
+        "search_ids": texts, **{key: evidence for key in ASSESSMENT_EVIDENCE},
+        "sources": {"type": "array", "items": {"type": "object", "required": ["url", "kind", "scope"],
+                    "properties": {"url": text, "kind": {"enum": list(UPSTREAM_SOURCE_KINDS)}, "scope": text}}},
+    }, "description": "Required for reviewed packages under review-agent/v3. Pending candidates may save partial evidence."}
     properties = {
         "coverage": {"change_id": text, "status": {"enum": ["reviewed", "metadata-only", "not-reviewed"]},
                      "reason": text, "evidence": evidence, "impact_ids": texts},
@@ -62,14 +70,18 @@ def author_update_schema():
         "dependency_reviews": {
             "candidate_id": text, "status": {"enum": ["reviewed", "unchanged", "pending"]},
             "reason": text, "method": {"enum": ["local", "upstream"]}, "evidence": evidence,
-            "before_version": version, "after_version": version, "upstream_urls": texts,
+            "before_version": version, "after_version": version, "upstream_urls": texts, "assessment": assessment,
             "package_changes": {"type": "array",
                                 "description": "Reviewed file candidates require package details. For other rows omit or use [].",
                                 "items": {"type": "object", "required": ["package", "reason"], "anyOf": [
                                     {"required": ["before_version"], "properties": {"before_version": text}},
-                                    {"required": ["after_version"], "properties": {"after_version": text}}],
+                                    {"required": ["after_version"], "properties": {"after_version": text}},
+                                    {"required": ["assessment"], "properties": {"assessment": {"type": "object",
+                                        "required": ["version_independent"],
+                                        "properties": {"version_independent": {"const": True}}}}}],
                                           "properties": {
-                "package": text, "reason": text, "before_version": version, "after_version": version}}},
+                "package": text, "reason": text, "before_version": version, "after_version": version,
+                "assessment": assessment}}},
         },
     }
     updates = {field: {"type": "array", "merge_key": key, "items": {"type": "object", "required": [key],

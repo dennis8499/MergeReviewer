@@ -136,7 +136,7 @@ class VerificationCacheTests(ReviewFixture):
         path = "gradle.lockfile"
         old_lock = "".join(f"org.demo:leaf-{index}:1.0=runtimeClasspath\n" for index in range(3))
         new_lock = "# Updated dependencies\n" + old_lock.replace(":1.0=", ":2.0=")
-        repo = self.make_repo("locks", {path: old_lock})
+        repo = self.make_repo("locks", {path: old_lock, "ci.sh": "gradle dependencies --configuration runtimeClasspath\n"})
         git(repo, "switch", "-c", "feature")
         self.commit(new_lock, path, repository=repo)
         context, manifest = self.capture("--no-fetch", workspace_root=repo, project=repo)
@@ -149,14 +149,21 @@ class VerificationCacheTests(ReviewFixture):
         ]
         candidates = manifest["dependency_candidates"]
         self.assertEqual(3, len(candidates))
+        usage = {**citations[1], "path": "ci.sh", "line_start": 1, "line_end": 1}
         draft["dependency_reviews"] = [
             {"candidate_id": row["id"], "status": "reviewed", "method": "local",
-             "reason": "已核對固定版本。", "evidence": copy.deepcopy(citations)}
+             "reason": "已核對固定版本。", "evidence": copy.deepcopy(citations),
+             "assessment": {"origin": "public", "outcome": "not-affected", "trigger": "固定 CI 會解析 runtimeClasspath。",
+                            "usage_evidence": [copy.deepcopy(usage)]}}
             for row in candidates
         ]
         self.assertTrue(workspace_report.validate(draft, manifest, context)["review_complete"])
 
         draft["dependency_reviews"][-1]["evidence"][0]["line_end"] = 4
+        with self.assertRaisesRegex(workspace_report.DraftValidationError, "outside the frozen file"):
+            workspace_report.validate(draft, manifest, context)
+        draft["dependency_reviews"][-1]["evidence"][0]["line_end"] = 3
+        draft["dependency_reviews"][-1]["assessment"]["usage_evidence"][0]["line_end"] = 2
         with self.assertRaisesRegex(workspace_report.DraftValidationError, "outside the frozen file"):
             workspace_report.validate(draft, manifest, context)
 

@@ -6,11 +6,46 @@ import json
 import tempfile
 import unittest
 
-from tests.compare_review_models import mechanical_check, summarize, task
-from tests.review_improvement_corpus import CASES, assert_behavior, create, git, sources
+from tests.compare_review_models import comparison_fixture, mechanical_check, summarize, task, web_search_check
+from tests.review_improvement_corpus import (BUSINESS_CASES, CASES, assert_behavior, assert_business_behavior,
+                                             business_case, create, git, sources)
 
 
 class ImprovementCorpusTests(unittest.TestCase):
+    def test_consumer_regressions_and_safe_controls_have_independent_executable_oracles(self):
+        for case in BUSINESS_CASES:
+            with self.subTest(case=case):
+                before, after, oracle = business_case(case)
+                assert_business_behavior(case, before, after)
+                self.assertEqual(int(not case.endswith("-safe")), oracle["findings"])
+                changed = after[oracle["path"]].splitlines()[oracle["line"] - 1]
+                self.assertNotIn(changed, before[oracle["path"]].splitlines())
+
+    def test_live_search_audit_requires_versioned_queries_and_disallows_offline_attempts(self):
+        query = {"type": "item.completed", "item": {"type": "web_search", "action": {"queries": ["HTTPX 0.28.0 release notes"]}}}
+        online = {"web_search_expected": True, "search_terms": ["httpx", "0.28.0"]}
+        self.assertTrue(web_search_check([query], online)["passed"])
+        self.assertFalse(web_search_check([query], {**online, "search_terms": ["httpx", "0.27.2"]})["passed"])
+        self.assertFalse(web_search_check([{"type": "item.started", "item": query["item"]}],
+                                          {"web_search_expected": False})["passed"])
+        self.assertTrue(web_search_check([], {"web_search_expected": False})["passed"])
+
+    def test_p1_fixture_breaks_invoice_checkout_while_card_checkout_remains_available(self):
+        with tempfile.TemporaryDirectory(prefix="mr-corpus-") as temporary:
+            root = Path(temporary) / "case"
+            fixture = comparison_fixture(root, "p1")
+            project = Path(fixture["project"])
+            before, after = {}, {}
+            exec(git(project, "show", "main:app.py"), before)
+            exec((project / "app.py").read_text(encoding="utf-8"), after)
+            self.assertEqual(80, before["checkout"](80, "invoice"))
+            with self.assertRaisesRegex(KeyError, "amount"):
+                after["checkout"](80, "invoice")
+            self.assertEqual(80, after["checkout"](80, "card"))
+            oracle = json.loads((root / "oracle.json").read_text(encoding="utf-8"))
+            self.assertEqual(["P1"], oracle["priorities"])
+            self.assertIn('"total"', (project / "app.py").read_text(encoding="utf-8").splitlines()[oracle["line"] - 1])
+
     def test_economic_overlap_and_independence_and_public_units_have_distinct_executable_oracles(self):
         for case in CASES[:-1]:
             with self.subTest(case=case):

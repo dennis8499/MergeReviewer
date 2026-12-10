@@ -667,7 +667,7 @@ def _seal_snapshot(context: Path, repo: dict, api, *, tree_cache=None, extra_com
 def instruction_names(version):
     if version in (None, review_policy.LEGACY_VERSION):
         return ("AGENTS.md",)
-    require(version == review_policy.VERSION, "Unsupported frozen review policy")
+    require(version in review_policy.SUPPORTED_VERSIONS, "Unsupported frozen review policy")
     return ("AGENTS.override.md", "AGENTS.md")
 
 

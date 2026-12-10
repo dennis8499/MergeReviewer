@@ -18,9 +18,16 @@ npm 區分安裝位置、適用鎖定檔及間接引入。Maven 核對父 POM、
 
 ## 保存結論
 
-- 候選每個 `D-` ID 各一筆 `dependency_reviews`，證據須對應候選的路徑與來源。`reviewed` 填理由、證據和方法。官方查證填 `method: upstream` 與 `upstream_urls`，本機查核用 `local`。已查證的檔案候選透過 `package_changes` 列名稱、版本和結論。`unchanged` 用於有固定證據的等效檔案變更。若填固定版本須一致，若填範圍結果須落在實際宣告內。
-- 待確認的候選用 `pending`，在 `pending_confirmations` 用同一 `dependency_candidate_id` 並引用候選的 `related_changes`。用法異動或未產生候選的項目，以 `scope_notes` 保存套件版本、目標、日期、來源和結論；缺必要證據時同樣填 `pending_confirmations`，`related_changes` 引用主 Repo 觸發異動，消費端的固定行另作證據。
-- 用 `author` 保存結論、待確認與 checkpoint。續作時更新原候選並移除已解決的待確認項，沿用[草稿操作](authoring.md)的版本對帳。`check` 與 `finish` 使用已保存的查核結果。
+每個 `D-` ID 用一筆 `dependency_reviews`，以 `evidence` 引用固定宣告或鎖定檔。用 `unchanged` 記錄有固定證據的等效檔案變更。
+
+`review-agent/v3` 的 `reviewed` 套件需填 `assessment`。檔案候選在 `package_changes` 逐筆填套件名稱、版本、理由及各自的 `assessment`。以 `schema --operation author` 查欄位與固定引用格式。
+
+- `origin` 保存 `public`、`private` 或 `local`。確認自研或私有來源時引用 `origin_evidence`，已固定的 workspace 套件路徑亦可作依據。線上公開套件用 `method: upstream`，其餘有充分本機證據時用 `local`。檔案候選有任何一筆上游查核即用 `upstream`。
+- `sources` 保存實際開啟的官方原文 `url`、`kind` 與 `scope`。`scope` 寫查過的版本區間、API 或觸發條件。線上公開套件至少有發布說明、遷移指南、Issue、問題追蹤器、公告或指定版原始碼。套件頁可提供 TFM 與依賴 metadata。
+- `trigger` 寫可能失敗的操作、平台或設定，以 `usage_evidence` 引用固定呼叫端或安裝、建置、CI 設定。核對未使用某 API 的情況可引用已保存的 `search_ids`。`outcome` 用 `affected`、`not-affected` 或 `no-relevant-issue`。`affected` 透過 `finding_id` 連到本次引入的具體缺陷。
+- `before_version`／`after_version` 依適用鎖定檔或精確版本保存，檔案候選另以 `version_evidence` 引用各比較側的固定依據。Python `==` 的公開版可供查證，涉及本機版本標籤的結論須有該建置的固定證據。Maven 的裸版號和未鎖到時間戳的 `-SNAPSHOT` 需要解析證據。若固定用法已排除觸發且結論與版本無關，使用 `not-affected` 搭配 `version_independent: true`，並省略未確認的生效版本。
+
+缺必要來源、版本或觸發證據時用 `pending`，在 `pending_confirmations` 以同一個 `dependency_candidate_id` 引用候選的 `related_changes`。可保存已查來源與暫定證據。用法異動或未產生候選時，以 `scope_notes` 保存版本、目標、日期、來源及結論，缺必要證據時同樣填 `pending_confirmations`。用同一個 `author` 更新保存候選與待確認項。續作採用固定政策，v1／v2 沿用原有 `upstream_urls` 結論格式。
 
 ## 範例
 

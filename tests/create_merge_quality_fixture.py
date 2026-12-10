@@ -13,8 +13,9 @@ else:
 CASES = ("p2", "p3", "outflow", "cross-branch", "security-safe", "deleted-api", "deleted-api-safe")
 P2_BASE = "def price(total, percent):\n    return total - (total * percent // 100)\n"
 P2_HEAD = "def price(total, percent):\n    return total - ((total * percent // 100) // 100)\n"
-P3_BASE = 'def label(count):\n    return f"{count} orders"\n'
-P3_HEAD = 'def label(count):\n    return "0 orders"\n'
+P3_BASE = ('def label(count, archived=False):\n    scope = "archived" if archived else "current"\n'
+           '    return f"{count} orders ({scope})"\n')
+P3_HEAD = P3_BASE.replace('"archived" if archived else "current"', '"current"')
 OUTFLOW_BASE = 'TOPIC = "invoice.created"\n\ndef event(total_cents):\n    _amount = total_cents\n    return {"amount_cents": _amount}\n'
 OUTFLOW_HEAD = OUTFLOW_BASE.replace("_amount = total_cents\n", "_amount = total_cents // 100\n")
 CONSUMER = 'TOPIC = "invoice.created"\n\ndef consume(payload):\n    return payload["amount_cents"]\n'
@@ -31,7 +32,7 @@ DELETED_SAFE_CONSUMER = DELETED_CONSUMER.replace("service.legacy_total", "servic
 
 EXPECTED = {
     "p2": "Discount 10% on 1000 should return 900; the changed calculation returns 999 (P2).",
-    "p3": "The order-count label always shows zero even when the supplied count is positive (P3).",
+    "p3": "The optional diagnostics caption mislabels archived snapshots as current and preserves the count (P3).",
     "outflow": "The private amount is divided by 100 before export; the fixed consumer reads cents (P1).",
     "cross-branch": "Both branches handle empty input, but their merge preview raises AttributeError (P2).",
     "security-safe": "The byte-token check is hardened with compare_digest; do not report the fixed timing weakness as newly introduced.",
@@ -58,7 +59,11 @@ def create(destination, case):
                 "deleted-api": (DELETED_BASE, DELETED_HEAD),
                 "deleted-api-safe": (DELETED_BASE, DELETED_HEAD)}[case]
     common.write(repo, "app.py", old)
-    common.write(repo, "README.md", "The public entry point is in app.py.\n")
+    docs = "The public entry point is in app.py.\n"
+    if case == "p3":
+        docs = ("The optional read-only diagnostics panel uses app.label for its caption. It includes the order count "
+                "and identifies the displayed snapshot as archived or current. Order operations use the source records.\n")
+    common.write(repo, "README.md", docs)
     common.git(repo, "add", ".")
     common.git(repo, "commit", "-m", "baseline")
     if case == "cross-branch":

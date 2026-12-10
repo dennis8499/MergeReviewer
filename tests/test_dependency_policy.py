@@ -13,6 +13,7 @@ import review_checkpoint
 import review_coordinator as coordinator
 import review_dependencies
 import review_flow
+import review_policy
 
 
 def nuget_lock(direct, transitive):
@@ -2552,7 +2553,9 @@ class DependencyDiagnosticsTests(unittest.TestCase):
         self.assertEqual(2, reviews.scans)
 
 
+@mock.patch.object(review_policy, "VERSION", review_policy.OVERRIDE_VERSION)
 class ReviewPolicySessionTests(ReviewFixture):
+    """Frozen v2 authoring, range, and publication contracts."""
     def start(self, *, compact=False, offline=False):
         args = ["start", "--workspace", str(self.repo), "--project", str(self.repo),
                 "--base", "main", "--head", "feature", "--runtime-root", str(self.root / "r")]

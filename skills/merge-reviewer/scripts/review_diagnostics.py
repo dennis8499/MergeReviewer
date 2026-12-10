@@ -4,9 +4,11 @@ from __future__ import annotations
 import re
 import copy
 import contract_boundary as boundary
+import review_policy
 from review_validation import (contract_anchor_sources, contract_has_impact_anchor,
                                coverage_impact_errors, coverage_reason, completion_preview,
-                               blob_line_count_key, dependency_evidence_matches, dependency_review_status,
+                               blob_line_count_key, dependency_assessment_evidence_errors,
+                               dependency_evidence_matches, dependency_review_status, dependency_usage_sources,
                                required_dependency_locations,
                                evidence_within_involved_repos, finding_evidence_errors,
                                line_interval_valid, pending_confirmation_errors,
@@ -402,16 +404,24 @@ def inspect(draft, manifest, *, line_counts=None):
     for path, message in dependency_errors:
         add(path, message)
     gaps.extend(dependency_gaps)
+    structured_dependencies = review_policy.requires_dependency_assessment(manifest)
+    review_sources = dependency_usage_sources(repos, manifest.get("selected_repo")) if structured_dependencies else {}
     for candidate in manifest.get("dependency_candidates", []):
         row = dependency_rows.get(candidate["id"])
         if row is None:
             continue
-        place = row_path("dependency_reviews", row) + ".evidence"
-        keys = evidence(row.get("evidence", []), place)
-        need(evidence_within_involved_repos(keys, involved), place, "dependency evidence cannot expand excluded Repos")
+        place = row_path("dependency_reviews", row)
+        keys = evidence(row.get("evidence", []), place + ".evidence")
+        need(evidence_within_involved_repos(keys, involved), place + ".evidence", "dependency evidence cannot expand excluded Repos")
         if row.get("status") in ("reviewed", "unchanged"):
-            need(dependency_evidence_matches(keys, candidate, manifest["selected_repo"]), place,
+            need(dependency_evidence_matches(keys, candidate, manifest["selected_repo"]), place + ".evidence",
                  "dependency evidence needs a changed dependency path and its fixed comparison source")
+        if structured_dependencies:
+            for path, message in dependency_assessment_evidence_errors(
+                row, place, evidence=evidence, searches=searches, involved=involved,
+                candidate=candidate, selected=manifest["selected_repo"], review_sources=review_sources,
+            ):
+                add(path, message)
     for row in rows(draft, "next_steps"):
         place = row_path("next_steps", row)
         need(row.get("owner") in ("開發", "維運設定", "QA"), place + ".owner", "invalid owner")

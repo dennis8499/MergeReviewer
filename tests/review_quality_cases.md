@@ -110,6 +110,17 @@ python -X utf8 -B -m unittest -v tests.test_discount_review_evaluation
 
 相容性依據見 [HTTPX 0.28.0](https://github.com/encode/httpx/releases/tag/0.28.0) 與 [Starlette 0.37.2](https://github.com/Kludex/starlette/releases/tag/0.37.2)。驗收後用 `review_session.py cleanup --context-dir <fixture_root>` 清理來源。
 
+## v3 行為與套件對照
+
+以 `tests.compare_review_models` 的 `--baseline-skill` 指定對話紀錄使用的 `0.27.2` 解壓目錄，以 `--candidate-skill` 指定候選版。`identity.json` 保存兩版完整 Skill 與 Python helper 雜湊。用相同模型、強度和固定分支跑下列案例。標準答案在工作區外，依發現的變更行、兩版結果及影響核對每份報告。
+
+- `mixed-currency`、`stored-status`、`batch-keys`、`original-currency` 與各自的 `-safe` 案例。故障案例各有一個由固定程式可證的 P2，安全案例維持相同行為。
+- `p0`、`p1`、`p2`、`p3`、`net-zero`、`cross-branch` 核對定級、無有效異動及合併預覽。
+- `dependency-httpx-regression`、`dependency-httpx-safe`、`dependency-httpx-usage` 應留下含套件與版號的真實搜尋事件。核對官方來源、固定 `TestClient` 呼叫及 CI 安裝入口。
+- `dependency-httpx-offline` 與 `dependency-private` 在工具可用的情況下執行，確認沒有 Web Search。前者應保留上游待確認，後者的同名套件來自工作區。
+
+檢查每次執行的 `audit/events.jsonl`、`audit/result.json` 和發布收據。機械檢查對帳 SHA、差異行、問題數及搜尋事件。另由評估者核對技術結論，並保存各版本的漏報及誤報。
+
 ## 精簡版配對驗收
 
 1. 使用 `python -X utf8 -B tests/skill_acceptance.py --case <case> --fresh-sources` 產生跨 Repo 和套件案例。另使用固定折扣夾具要求比較同一指定輸入。每輪從相同 Git SHA 的獨立工作樹開始，只把工作區、分支及操作需求交給審查者。
