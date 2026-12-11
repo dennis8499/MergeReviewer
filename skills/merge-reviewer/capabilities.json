@@ -38,6 +38,7 @@
     "hunk_initial_reads": true,
     "paging_apply": true,
     "review_policy": true,
-    "dependency_reviews": true
+    "dependency_reviews": true,
+    "no_fetch": true
   }
 }

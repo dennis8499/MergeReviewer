@@ -86,6 +86,7 @@ class RemoteTarget:
 
 
 DIFF_FLAGS = ("--no-ext-diff", "--no-textconv")
+WINDOWS_MAX_PATH = 260
 DEFAULT_GIT_TIMEOUT_SECONDS = 180.0
 GIT_TIMEOUT_SECONDS = contextvars.ContextVar(
     "merge_reviewer_git_timeout", default=DEFAULT_GIT_TIMEOUT_SECONDS
@@ -138,6 +139,18 @@ def capture_diagnostic(exc: Exception) -> dict[str, Any]:
             "network_activity": getattr(exc, "network_activity", network_activity())}
 
 
+def _git_environment(env: Mapping[str, str] | None = None, *, allow_fetch: bool = False) -> dict[str, str]:
+    command_env = os.environ.copy()
+    if env:
+        command_env.update(env)
+    command_env.update(GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1",
+                       GIT_NO_REPLACE_OBJECTS="1", GIT_TERMINAL_PROMPT="0")
+    if not allow_fetch:
+        # Older Git ignores GIT_NO_LAZY_FETCH; deny implicit transports too.
+        command_env["GIT_ALLOW_PROTOCOL"] = ""
+    return command_env
+
+
 def run_git(
     repo: Path,
     args: Sequence[str],
@@ -147,19 +160,11 @@ def run_git(
     env: Mapping[str, str] | None = None,
     input_bytes: bytes | None = None,
 ) -> str | bytes:
-    command_env = os.environ.copy()
-    if env:
-        command_env.update(env)
-    command_env["GIT_OPTIONAL_LOCKS"] = "0"
-    command_env["GIT_NO_LAZY_FETCH"] = "1"
-    command_env["GIT_NO_REPLACE_OBJECTS"] = "1"
-    command_env["GIT_TERMINAL_PROMPT"] = "0"
-    if not (args and args[0] == "fetch"):
-        # Older Git ignores GIT_NO_LAZY_FETCH; deny implicit transports too.
-        command_env["GIT_ALLOW_PROTOCOL"] = ""
+    fetch = bool(args) and args[0] == "fetch"
+    command_env = _git_environment(env, allow_fetch=fetch)
     started = time.perf_counter()
     try:
-        runner = git_network_lease.run if args and args[0] == "fetch" else subprocess.run
+        runner = git_network_lease.run if fetch else subprocess.run
         options = {}
         if runner is git_network_lease.run:
             import review_coordinator
@@ -200,14 +205,7 @@ def run_git_capture(
     env: Mapping[str, str] | None = None,
 ) -> tuple[int, str, str]:
     """Run Git without raising so callers can provide a useful diagnostic."""
-    command_env = os.environ.copy()
-    if env:
-        command_env.update(env)
-    command_env["GIT_OPTIONAL_LOCKS"] = "0"
-    command_env["GIT_NO_LAZY_FETCH"] = "1"
-    command_env["GIT_NO_REPLACE_OBJECTS"] = "1"
-    command_env["GIT_TERMINAL_PROMPT"] = "0"
-    command_env["GIT_ALLOW_PROTOCOL"] = ""
+    command_env = _git_environment(env)
     started = time.perf_counter()
     try:
         completed = subprocess.run(
@@ -234,12 +232,7 @@ def run_git_capture(
 
 
 def git_ok(repo: Path, args: Sequence[str]) -> bool:
-    command_env = os.environ.copy()
-    command_env["GIT_OPTIONAL_LOCKS"] = "0"
-    command_env["GIT_NO_LAZY_FETCH"] = "1"
-    command_env["GIT_NO_REPLACE_OBJECTS"] = "1"
-    command_env["GIT_TERMINAL_PROMPT"] = "0"
-    command_env["GIT_ALLOW_PROTOCOL"] = ""
+    command_env = _git_environment()
     started = time.perf_counter()
     try:
         completed = subprocess.run(
@@ -258,6 +251,28 @@ def git_ok(repo: Path, args: Sequence[str]) -> bool:
         ) from exc
     _record_git_process(args, time.perf_counter() - started)
     return completed.returncode == 0
+
+
+def validate_snapshot_pack_path(repo: Path, context: Path, repo_id: str, *, object_format: str | None = None) -> None:
+    if os.name != "nt":
+        return
+    snapshot = context / "repos" / repo_id / "snapshot.git"
+    prefix = snapshot / "objects" / "pack" / "snapshot-"
+    prefix_length = len(str(prefix).encode("utf-16-le")) // 2
+    # Account for the extension and the terminating NUL used by Win32.
+    base_length = prefix_length + len(".pack") + 1
+    if base_length + 64 <= WINDOWS_MAX_PATH:
+        return
+    if object_format is None:
+        object_format = str(run_git(repo, ["rev-parse", "--show-object-format"])).strip()
+    if base_length + (40 if object_format == "sha1" else 64) <= WINDOWS_MAX_PATH:
+        return
+    query = ["config", "--type=bool", "--get", "core.longpaths"]
+    # The source writes the pack, and the owned bare repository reads it later.
+    for arguments in (query, ["--git-dir", str(snapshot), *query]):
+        code, setting, _ = run_git_capture(repo, arguments)
+        if code != 0 or setting.strip() != "true":
+            raise ValueError("The Windows Git snapshot path is too long. Use a shorter review runtime or context directory.")
 
 
 def normalize_path(value: str | Path) -> Path:

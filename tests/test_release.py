@@ -4,7 +4,8 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from zipfile import ZipFile
+from unittest import mock
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from tests.support import load_module
 
@@ -84,7 +85,24 @@ class ReleasePackageTests(unittest.TestCase):
 
         self.assertFalse(self.output.exists())
 
-    def test_archive_bytes_ignore_checkout_time_and_platform(self) -> None:
+    def test_requested_version_must_match_the_packaged_version(self) -> None:
+        release = load_release_module()
+        requested_version = self.root / "VERSION"
+        requested_version.write_text("0.2.0\n", encoding="utf-8")
+
+        with self.assertRaisesRegex(release.ReleasePackageError, "does not match"):
+            release.build_release(tag="v0.2.0", version_file=requested_version,
+                                  skill_dir=self.skill, output_dir=self.output)
+        self.assertFalse(self.output.exists())
+
+    def test_cli_defaults_to_the_selected_skills_version(self) -> None:
+        release = load_release_module()
+        code = release.main(["--tag", "v0.1.0", "--skill-dir", str(self.skill), "--output-dir", str(self.output)])
+        self.assertEqual(0, code)
+        with ZipFile(self.output / "merge-reviewer-0.1.0.zip") as archive:
+            self.assertEqual(b"0.1.0\n", archive.read("merge-reviewer/VERSION"))
+
+    def test_deflated_archive_preserves_fixed_metadata_and_repeatable_bytes(self) -> None:
         release = load_release_module()
         arguments = dict(tag="v0.1.0", version_file=self.skill / "VERSION",
                          skill_dir=self.skill, output_dir=self.output)
@@ -99,7 +117,25 @@ class ReleasePackageTests(unittest.TestCase):
                 self.assertEqual(info.date_time, (1980, 1, 1, 0, 0, 0))
                 self.assertEqual(info.create_system, 3)
                 self.assertEqual(info.external_attr >> 16, 0o100644)
-                self.assertEqual(info.compress_type, 0)
+                self.assertEqual(info.compress_type, ZIP_DEFLATED)
+
+    def test_failed_packaging_keeps_the_previous_archive(self) -> None:
+        release = load_release_module()
+        arguments = dict(tag="v0.1.0", skill_dir=self.skill, output_dir=self.output)
+        archive = release.build_release(**arguments)
+        original = archive.read_bytes()
+        canonical_bytes = release.canonical_bytes
+
+        def read_input(path):
+            if path == self.skill / "SKILL.md":
+                raise OSError("cannot read skill input")
+            return canonical_bytes(path)
+
+        with mock.patch.object(release, "canonical_bytes", side_effect=read_input):
+            with self.assertRaisesRegex(OSError, "cannot read skill input"):
+                release.build_release(**arguments)
+        self.assertEqual(original, archive.read_bytes())
+        self.assertEqual([archive], list(self.output.iterdir()))
 
     def test_invalid_version_stops_before_creating_archive(self) -> None:
         release = load_release_module()

@@ -90,17 +90,19 @@ class BranchReviewTests(ReviewFixture):
 
     def test_dirty_index_and_working_files_are_excluded_and_preserved(self):
         self.commit()
+        git(self.repo, "config", "core.untrackedCache", "true")
         write_text(self.repo / "app.py", "staged = True\n")
         git(self.repo, "add", "app.py")
         write_text(self.repo / "app.py", "working = True\n")
         write_text(self.repo / "untracked.py", "new = True\n")
         index = api.git_path(self.repo, "index")
-        before = (index.read_bytes(), git(self.repo, "rev-parse", "HEAD"), git(self.repo, "status", "--porcelain"))
+        status = ("--no-optional-locks", "status", "--porcelain")
+        before = (index.read_bytes(), git(self.repo, "rev-parse", "HEAD"), git(self.repo, *status))
         context, manifest = self.capture()
         seed = workspace.repository(manifest, manifest["selected_repo"])
         self.assertEqual(b"contract = 'new'\n", workspace.fixed_bytes(context, seed, "head", "app.py", api))
         self.assertNotIn("untracked.py", {r["path"] for r in manifest["required_coverage"]})
-        self.assertEqual(before, (index.read_bytes(), git(self.repo, "rev-parse", "HEAD"), git(self.repo, "status", "--porcelain")))
+        self.assertEqual(before, (index.read_bytes(), git(self.repo, "rev-parse", "HEAD"), git(self.repo, *status)))
 
     def test_local_branch_does_not_fetch_upstream_or_fall_back_to_tag(self):
         git(self.repo, "remote", "add", "origin", str(self.root / "missing.git"))

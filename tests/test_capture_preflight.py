@@ -3,7 +3,7 @@ from __future__ import annotations
 import errno
 import os
 from pathlib import Path
-from unittest import mock
+from unittest import mock, skipUnless
 
 from tests.fixtures import ReviewFixture, api, workspace
 from tests.support import run_git as git, write_text
@@ -59,6 +59,42 @@ class WikiStagingDiscoveryTests(ReviewFixture):
         self.assertIn(nested_repo, api.discover_repositories(self.root, None, roots=[self.root, parent]))
         self.assertEqual({self.repo, ordinary, staged_repo, nested_repo},
                          set(api.discover_repositories(self.root, None, skip_wiki_staging=False)))
+
+
+class SnapshotPathPreflightTests(ReviewFixture):
+    @skipUnless(os.name == "nt", "Git for Windows path limit")
+    def test_long_snapshot_path_is_rejected_before_start_or_manual_capture(self):
+        self.commit()
+        git(self.repo, "config", "core.longpaths", "false")
+        runtime_prefix = self.root / "runtime-"
+        root = runtime_prefix.with_name(runtime_prefix.name + "a" * max(1, 139 - len(str(runtime_prefix))))
+        branches = ["--workspace", str(self.repo), "--project", str(self.repo),
+                    "--base", "main", "--head", "feature", "--no-fetch"]
+        args = flow.parser().parse_args(["start", *branches, "--runtime-root", str(root)])
+
+        inspected = flow.launch_preflight(args)
+        self.assertFalse(inspected["valid"], inspected)
+        self.assertEqual(["launch.invalid-runtime-root"], [error["code"] for error in inspected["errors"]])
+        self.assertIn("shorter", inspected["errors"][0]["message"])
+        with self.assertRaises(flow.LaunchPreflightError):
+            flow.start(args)
+        self.assertFalse(root.exists())
+
+        manual_context = self.root / ("manual-" + "a" * max(90, 175 - len(str(self.root))))
+        manual = api.parse_args([*branches, "--context-dir", str(manual_context)])
+        with self.assertRaisesRegex(ValueError, "shorter"):
+            api.build_manifest(manual)
+        self.assertFalse(manual_context.exists())
+
+        git(self.repo, "config", "core.longpaths", "true")
+        global_config = self.root / "gitconfig"
+        with mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(global_config), "GIT_CONFIG_NOSYSTEM": "1"}):
+            write_text(global_config, "[core]\n    longpaths = false\n")
+            self.assertFalse(flow.launch_preflight(args)["valid"])
+            write_text(global_config, "[core]\n    longpaths = true\n")
+            accepted = flow.launch_preflight(args)
+            self.assertTrue(accepted["valid"], accepted)
+        self.assertFalse(root.exists())
 
 
 class CapturePreflightTests(ReviewFixture):

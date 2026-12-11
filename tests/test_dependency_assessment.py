@@ -126,6 +126,28 @@ class DependencyAssessmentTests(unittest.TestCase):
         assessment["origin_evidence"] = [self.anchor]
         self.assertEqual({}, self.errors())
 
+    def test_unavailable_web_search_needs_a_reason_and_a_local_conclusion(self):
+        self.row["method"] = "local"
+        assessment = self.row["assessment"]
+        sources = assessment.pop("sources")
+        assessment["web_search_unavailable_reason"] = "Web Search was not available."
+        self.assertEqual({}, self.errors())
+
+        assessment["sources"] = sources
+        self.assertIn("draft.dependency_reviews[0].assessment.sources", self.errors())
+        assessment.pop("sources")
+        assessment["outcome"] = "no-relevant-issue"
+        self.assertIn("draft.dependency_reviews[0].assessment.outcome", self.errors())
+        assessment["outcome"] = "not-affected"
+        assessment["web_search_unavailable_reason"] = " "
+        self.assertIn("draft.dependency_reviews[0].assessment.web_search_unavailable_reason", self.errors())
+
+        self.row["status"] = "pending"
+        assessment.pop("outcome")
+        assessment.update(web_search_unavailable_reason="The next lookup failed.", sources=sources)
+        self.draft["pending_confirmations"] = [{"dependency_candidate_id": "D-0001", "related_changes": [self.anchor]}]
+        self.assertEqual({}, self.errors())
+
     def test_a_declaration_by_itself_cannot_prove_private_origin_or_package_usage(self):
         anchor = {**self.anchor, "line_start": 8, "line_end": 8}
         self.row.update(method="local", evidence=[anchor], assessment={
@@ -171,6 +193,48 @@ class DependencyAssessmentTests(unittest.TestCase):
 
 
 class DependencyAssessmentPublicationTests(ReviewFixture):
+    def test_local_public_dependency_can_publish_when_web_search_is_unavailable(self):
+        git(self.repo, "switch", "main")
+        self.commit("httpx==0.27.2\n", "requirements-dev.txt")
+        self.commit("jobs:\n  unit:\n    steps:\n      - run: python -m unittest discover\n", ".github/workflows/test.yml")
+        git(self.repo, "switch", "feature")
+        git(self.repo, "merge", "--ff-only", "main")
+        self.commit("httpx==0.28.0\n", "requirements-dev.txt")
+        started = review_flow.start(review_flow.parser().parse_args([
+            "start", "--workspace", str(self.repo), "--project", str(self.repo), "--base", "main", "--head", "feature",
+            "--runtime-root", str(self.root / "r"), "--draft-format", "compact",
+        ]))
+        runtime, request = Path(started["runtime_root"]), started["request_id"]
+        context = Path(started["context_dir"])
+        manifest = workspace.load(context)
+        selected = workspace.repository(manifest, manifest["selected_repo"])
+        draft = self.draft(context, manifest)
+        draft["schema"] = review_authoring.SCHEMA
+        draft_path = context / "draft.json"
+        coordinator.atomic(draft_path, draft)
+
+        def citation(path, line):
+            return {"repo": selected["id"], "source": "merge-preview", "ref": selected["sources"]["merge-preview"]["ref"],
+                    "path": path, "line_start": line, "line_end": line}
+
+        reason = "Web Search was unavailable for this request."
+        row = {"candidate_id": started["dependency_candidates"][0]["id"], "status": "reviewed", "method": "local",
+               "reason": "This fixed CI job does not install the development requirements.",
+               "evidence": [citation("requirements-dev.txt", 1)],
+               "assessment": {"origin": "public", "outcome": "not-affected", "version_independent": True,
+                              "trigger": "The CI job uses the standard-library test runner.",
+                              "web_search_unavailable_reason": reason,
+                              "usage_evidence": [citation(".github/workflows/test.yml", 4)]}}
+        authored = review_flow.step(runtime, request, [{"id": "local-assessment", "op": "author",
+            "expected_draft_sha256": coordinator.file_digest(draft_path), "updates": {"dependency_reviews": [row]}}])
+        self.assertTrue(authored["complete"], authored)
+        checked, code = review_flow.check(runtime, request)
+        self.assertEqual(0, code, checked)
+        published, code = review_flow.finish(runtime, request)
+        self.assertEqual(0, code, published)
+        self.assertTrue(published["review_outcome"]["review_complete"])
+        self.assertIn(reason, Path(published["report_path"]).read_text(encoding="utf-8"))
+
     def test_pending_dependency_publishes_without_promoting_provisional_versions(self):
         project = (
             '<Project Sdk="Microsoft.NET.Sdk">\n'

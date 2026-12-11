@@ -11,6 +11,8 @@ $version = (Get-Content -Raw skills/merge-reviewer/VERSION).Trim()
 python scripts/package_release.py --tag ("v" + $version)
 ~~~
 
+封裝以套件內的 `VERSION` 核對標籤。正式 ZIP 的 SHA-256 取自 CI 驗證的成品，同一來源的本機重建雜湊可隨壓縮器版本而異。
+
 將套件內的 `merge-reviewer` 目錄安裝到 `$CODEX_HOME/skills`，未設定時使用 `~/.codex/skills`。GitlabWorkSpace 可以直接以工作台的 Repo、基礎分支與比較分支啟動。直接在 Codex 使用：
 
 ~~~text

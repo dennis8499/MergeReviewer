@@ -17,6 +17,7 @@ import review_authoring
 import review_coordinator as coordination
 import review_flow as flow
 import review_manifest_recovery as recovery
+import review_policy
 import review_report
 import review_runtime
 from review_validation import completion_preview
@@ -236,6 +237,36 @@ class SessionContractTests(ReviewFixture):
         self.assertEqual(0, result.returncode, result.stderr)
         report = Path(result.stdout.strip())
         self.assertEqual([report], list(output.glob("merge-review-*.md")))
+        self.assertFalse(context.exists())
+
+    def test_direct_publish_preserves_incompatible_context_before_cleanup(self):
+        _, _, context, manifest, _ = self.ready()
+        manifest_path = context / "manifest.json"
+        owner_path = context / review_session.OWNER_FILE
+        original_manifest, original_owner = manifest_path.read_bytes(), owner_path.read_bytes()
+        unsupported = copy.deepcopy(manifest)
+        unsupported["review_policy"]["version"] = "review-agent/future"
+        incompatible = copy.deepcopy(manifest)
+        incompatible["review_evidence_version"] = "different-helper"
+        conflict = copy.deepcopy(manifest)
+        conflict["dependency_no_fetch"] = not conflict["dependency_no_fetch"]
+        for changed in ({}, {"schema": "future/context/v4"}, unsupported, incompatible, conflict):
+            coordination.atomic(manifest_path, changed)
+            if changed is unsupported:
+                owner = json.loads(original_owner)
+                owner["review_inputs_sha256"] = review_policy._input_digest(changed)
+                coordination.atomic(owner_path, owner)
+            else:
+                owner_path.write_bytes(original_owner)
+            with mock.patch.object(review_session, "cleanup_session", wraps=review_session.cleanup_session) as cleanup, \
+                 self.assertRaises((ValueError, KeyError)):
+                review_report.publish_report(context, context / "draft.json")
+            cleanup.assert_not_called()
+            self.assertTrue(context.is_dir())
+        manifest_path.write_bytes(original_manifest)
+        owner_path.write_bytes(original_owner)
+        report = review_report.publish_report(context, context / "draft.json", self.root / "manual-output")
+        self.assertTrue(report.is_file())
         self.assertFalse(context.exists())
 
     def test_unreadable_manifest_marker_defers_native_and_direct_publication(self):
@@ -569,6 +600,78 @@ class SessionContractTests(ReviewFixture):
         self.assertEqual(published["review_outcome"], repeated["review_outcome"])
         report = Path(published["report_path"])
         self.assertEqual([report], list(report.parent.glob("merge-review-*.md")))
+
+    def test_published_cleanup_preserves_incompatible_evidence_for_the_original_helper(self):
+        root, identifier, context, _, _ = self.ready(draft_format="compact")
+        with mock.patch.object(review_session, "cleanup_session", side_effect=PermissionError("defer cleanup")), \
+             redirect_stderr(io.StringIO()):
+            published, code = flow.finish(root, identifier)
+        self.assertEqual(0, code, published)
+        self.assertTrue(published["cleanup_pending"])
+        manifest_path = context / "manifest.json"
+        original = manifest_path.read_bytes()
+        incompatible = json.loads(original)
+        incompatible["review_evidence_version"] = "different-helper"
+        coordination.atomic(manifest_path, incompatible)
+        before = manifest_path.read_bytes()
+        with mock.patch.object(review_session, "cleanup_session", wraps=review_session.cleanup_session) as cleanup, \
+             redirect_stderr(io.StringIO()):
+            retained, code = flow.finish(root, identifier)
+        self.assertEqual(0, code, retained)
+        self.assertTrue(retained["cleanup_pending"])
+        self.assertIn("original bound MergeReviewer helper", retained["cleanup_error"])
+        cleanup.assert_not_called()
+        self.assertEqual(before, manifest_path.read_bytes())
+        manifest_path.write_bytes(original)
+        owner_path = context / review_session.OWNER_FILE
+        original_owner = json.loads(owner_path.read_text(encoding="utf-8"))
+        for broken in ({}, {"schema": "future/context/v4"},
+                       {key: value for key, value in json.loads(original).items() if key != "review_policy"}):
+            coordination.atomic(manifest_path, broken)
+            with mock.patch.object(review_session, "cleanup_session", wraps=review_session.cleanup_session) as cleanup, \
+                 redirect_stderr(io.StringIO()):
+                retained, code = flow.finish(root, identifier)
+            self.assertEqual(0, code, retained)
+            self.assertTrue(retained["cleanup_pending"])
+            cleanup.assert_not_called()
+        # Older supported policy versions and a pre-policy manifest remain eligible.
+        for policy_version in ("review-agent/v1", "review-agent/v2", None):
+            legacy = json.loads(original)
+            if policy_version is None:
+                for key in review_policy.INPUT_FIELDS:
+                    legacy.pop(key, None)
+                owner = {key: value for key, value in original_owner.items() if key != "review_inputs_sha256"}
+            else:
+                legacy["review_policy"]["version"] = policy_version
+                owner = {**original_owner, "review_inputs_sha256": review_policy._input_digest(legacy)}
+            coordination.atomic(owner_path, owner)
+            coordination.atomic(manifest_path, legacy)
+            with mock.patch.object(review_session, "cleanup_session", side_effect=PermissionError("defer")) as cleanup, \
+                 redirect_stderr(io.StringIO()):
+                pending, code = flow.finish(root, identifier)
+            self.assertEqual(0, code, pending)
+            cleanup.assert_called_once_with(context)
+            self.assertTrue(pending["cleanup_pending"])
+        coordination.atomic(owner_path, original_owner)
+        # If a partial cleanup removed its manifest, a changed helper must stop.
+        manifest_path.unlink()
+        job_path = flow.job_path(root, identifier)
+        job = coordination.read_json(job_path)
+        identity = job["tool_identity"]
+        coordination.atomic(job_path, {**job, "tool_identity": {**identity, "helper_sha256": "0" * 64}})
+        with mock.patch.object(review_session, "cleanup_session", wraps=review_session.cleanup_session) as cleanup, \
+             redirect_stderr(io.StringIO()):
+            retained, code = flow.finish(root, identifier)
+        self.assertEqual(0, code, retained)
+        self.assertTrue(retained["cleanup_pending"])
+        cleanup.assert_not_called()
+        job = coordination.read_json(job_path)
+        coordination.atomic(job_path, {**job, "tool_identity": identity})
+        with redirect_stderr(io.StringIO()):
+            completed, code = flow.finish(root, identifier)
+        self.assertEqual(0, code, completed)
+        self.assertFalse(completed["cleanup_pending"])
+        self.assertFalse(context.exists())
 
     def test_large_publication_cli_preserves_action_and_paging_in_both_scopes(self):
         for fallback in (False, True):
@@ -976,6 +1079,7 @@ class SessionContractTests(ReviewFixture):
             result = flow.launch_preflight(args)
             self.assertTrue(result["valid"], result)
             self.assertTrue(flow.capabilities()["features"]["launch_preflight"])
+            self.assertIs(flow.capabilities()["features"]["no_fetch"], True)
         self.assertEqual(before, self.inventory(self.root))
         args.workspace = str(self.root / "missing")
         with self.assertRaises(flow.LaunchPreflightError):

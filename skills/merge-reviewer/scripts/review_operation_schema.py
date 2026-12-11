@@ -46,6 +46,8 @@ def author_update_schema():
     assessment = {"type": ["object", "null"], "properties": {
         "origin": {"enum": list(ASSESSMENT_ORIGINS)}, "outcome": {"enum": list(ASSESSMENT_OUTCOMES)},
         "trigger": text, "finding_id": text, "version_independent": {"type": "boolean"},
+        "web_search_unavailable_reason": {"type": "string", "minLength": 1,
+            "description": "Reason Web Search was unavailable for this public package. Use fixed local evidence."},
         "search_ids": texts, **{key: evidence for key in ASSESSMENT_EVIDENCE},
         "sources": {"type": "array", "items": {"type": "object", "required": ["url", "kind", "scope"],
                     "properties": {"url": text, "kind": {"enum": list(UPSTREAM_SOURCE_KINDS)}, "scope": text}}},

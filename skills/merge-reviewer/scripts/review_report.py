@@ -97,6 +97,10 @@ def _publish_report(context_dir, result_file, report_dir, *, timeout=180.0,
     from review_workspace import load, safe_path
     from workspace_report import publish, validate_captured_evidence
 
+    # A rejected captured context must survive even when the direct-report
+    # entry point normally cleans up after a draft or publication failure.
+    manifest, manifest_hash = load(context_dir, with_digest=True)
+    review_policy.verify_capture_identity(context_dir, manifest)
     published = None
     retained = False
     try:
@@ -105,8 +109,6 @@ def _publish_report(context_dir, result_file, report_dir, *, timeout=180.0,
             raise ReportValidationError("結果草稿必須位於本次受管理的 context 內。")
         relative = result_file.relative_to(context_dir).as_posix()
         draft_path = safe_path(context_dir, relative)
-        manifest, manifest_hash = load(context_dir, with_digest=True)
-        review_policy.require_supported_evidence(manifest)
         raw = draft_path.read_bytes()
         try:
             draft = json.loads(raw.decode("utf-8-sig"))

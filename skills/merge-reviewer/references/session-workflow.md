@@ -1,18 +1,16 @@
 # 固定證據審查操作
 
-所有 session 命令使用安裝套件的 `scripts/review_session.py`。工作台提供綁定啟動命令時沿用它，直接使用則以以下命令為入口。路徑與 ID 取自實際請求。
+Session 命令使用安裝套件的 `scripts/review_session.py`。工作台沿用綁定命令、工作區及認證範圍。
 
 ## 開始與恢復
 
 ~~~powershell
-python "<skill-dir>/scripts/review_session.py" capabilities
-python "<skill-dir>/scripts/review_session.py" preflight --workspace "<root>" --project "<Repo>" --base main --head feature/review --runtime-root "<runtime>" --draft-format compact
 python "<skill-dir>/scripts/review_session.py" start --workspace "<root>" --project "<Repo>" --base main --head feature/review --runtime-root "<runtime>" --draft-format compact
 ~~~
 
-例如只審查 `orders-api` 的折扣修正時，把 `--workspace` 和 `--project` 都指向該 Git 根目錄。用本機 `main` 和 `feature/review` 的固定差異驗證算式，報告引用實際有誤的行。已儲存的多根工作區加 `--workspace-file`。runtime 放在宣告的 Git Repo 外。短分支名比對本機 ref，明確遠端名才觸發同步。離線用 `--no-fetch`，需要重新同步指定遠端 ref 時用 `--refresh`。
+同版套件直接用 `start`，內建啟動預檢。舊版用 `capabilities` 確認格式，既有 v3 草稿依[證據契約](workspace-review.md)。續作以 `runtime_root` 和 `request_id` 查 `status --summary` 的 `next_action`，較舊 helper 用 `status`。
 
-能力宣告支援 `compact` 時使用它。依能力宣告執行 `preflight`，確認 `valid=true` 再啟動。記下 `runtime_root`、`request_id` 和 `tool_identity`；工作台傳入的 request、認證範圍與工作區設定沿用原值。續作從 `status --summary` 的 `next_action` 開始，較舊 helper 用 `status`。既有 v3 草稿依[證據契約](workspace-review.md)。
+單 Repo 可將 `--workspace` 和 `--project` 都指向 Git 根目錄。多根工作區加 `--workspace-file`。runtime 放在 Repo 外，Windows 報路徑過長時改用較短路徑。短分支名用本機 ref，遠端名觸發同步。離線用 `--no-fetch`，重同步用 `--refresh`。
 
 ## 同輪有序操作
 
@@ -21,7 +19,7 @@ python "<skill-dir>/scripts/review_session.py" step --runtime-root "<runtime>" -
 python "<skill-dir>/scripts/review_session.py" schema --operation author
 ~~~
 
-首輪傳 `initial_hunk_reads_file` 或 `initial_reads_file`。把獨立的固定讀取、適用指示和搜尋放同一批。依 `schema --operation <name>` 查欄位與範例。跨 Repo 先[註冊契約](contract-boundaries.md)，再搜尋、讀固定消費端、補影響鏈。用 [`author`](authoring.md) 原子保存證據、判斷與 checkpoint。
+首輪傳 `initial_hunk_reads_file` 或 `initial_reads_file`。將獨立的固定讀取、指示及搜尋併成一批。跨 Repo 先[註冊契約](contract-boundaries.md)，再查固定消費端及影響鏈。用 [`author`](authoring.md) 保存草稿與 checkpoint，欄位依 `schema --operation <name>`。
 
 ## Artifact 續讀
 

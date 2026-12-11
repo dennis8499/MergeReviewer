@@ -170,6 +170,7 @@ def launch_preflight(args):
     except (ValueError, OSError) as exc:
         error("runtime_root", exc)
     if selected:
+        object_format = None
         for field in ("base", "head"):
             ref = getattr(args, field)
             if not ref:
@@ -181,11 +182,20 @@ def launch_preflight(args):
                         raise ValueError("Explicit remote branches cannot use --no-fetch.")
                     if not api.git_ok(selected, ["check-ref-format", "refs/heads/" + target.branch]):
                         raise ValueError("A valid branch name is required.")
-                elif not api.resolve_commit_ref(selected, ref)[0]:
-                    raise ValueError("The local branch does not exist; tags, commits and HEAD are unsupported.")
+                else:
+                    commit, _ = api.resolve_commit_ref(selected, ref)
+                    if not commit:
+                        raise ValueError("The local branch does not exist; tags, commits and HEAD are unsupported.")
+                    object_format = "sha256" if len(commit) == 64 else "sha1"
                 canonical[field] = ref
             except (ValueError, OSError, api.ReviewContextError) as exc:
                 error(field, exc)
+        if "runtime_root" in canonical:
+            try:
+                api.validate_snapshot_pack_path(selected, root / "sessions" / ("0" * 32),
+                                                f"repo-{repositories.index(selected):03}", object_format=object_format)
+            except (ValueError, OSError, api.ReviewContextError) as exc:
+                error("runtime_root", exc)
     return {"schema": "MergeReviewPreflight/v1", "valid": not errors, "errors": errors,
             "canonical_inputs": canonical, "selected_repo": str(selected) if selected else None,
             "network_calls": 0, "writes": 0}
@@ -548,7 +558,9 @@ def repo_index(manifest):
             for item in manifest["repositories"]]
 
 
-def draft_template(manifest):
+def draft_template(manifest, draft_format="v3"):
+    if draft_format not in ("v3", "compact"):
+        raise ValueError("draft format must be v3 or compact")
     result = {"schema": "merge-reviewer-workspace-result/v3", "report_layout": "engineering-review/v1",
             "summary": "",
             "coverage": [{**row, "status": "not-reviewed", "reason": "尚未完成語意審查。",
@@ -575,19 +587,10 @@ def draft_template(manifest):
     final = selected.get("sources", {}).get("merge-preview", selected.get("sources", {}).get("head", {}))
     for row in result["merge_parent_review"]:
         row["final_ref"] = final.get("ref")
-    return result
-
-
-_draft_template_v3 = draft_template
-
-
-def draft_template(manifest, draft_format="v3"):
     if draft_format == "v3":
-        return _draft_template_v3(manifest)
-    if draft_format != "compact":
-        raise ValueError("draft format must be v3 or compact")
+        return result
+
     import contract_boundary
-    result = _draft_template_v3(manifest)
     result["schema"] = "merge-reviewer-authoring/v1"
     result.pop("report_layout", None)
     changes = {tuple(item["root"].get(key) for key in ("repo", "source", "path")): item["id"]
@@ -2042,9 +2045,25 @@ def _finish_once(root, identifier):
             progress("cleanup", completed=0, total=1)
             try:
                 if context.is_dir():
+                    # A published report does not authorize a different helper
+                    # to discard an incompatible or damaged captured session.
+                    manifest_path = workspace.safe_path(context, "manifest.json")
+                    if manifest_path.is_file():
+                        manifest = workspace.load(context)
+                        review_policy.verify_capture_identity(context, manifest)
+                    else:
+                        if manifest_path.exists():
+                            raise ValueError("Invalid captured manifest; use the original helper")
+                        # A partial cleanup may already have removed the manifest.
+                        # Only its exact original helper can finish such a cleanup.
+                        original = job.get("tool_identity")
+                        current = tool_identity()
+                        keys = ("skill_version", "helper_sha256", "capabilities_sha256")
+                        if not isinstance(original, dict) or any(not original.get(key) or original[key] != current[key] for key in keys):
+                            raise review_policy.EvidenceVersionError("Resume this request with its original bound MergeReviewer helper")
                     review_session.cleanup_session(context)
                 update(root, identifier, cleanup_pending=False, cleanup_error=None, context_retained=False)
-            except (OSError, ValueError) as exc:
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
                 update(root, identifier, cleanup_pending=True, cleanup_error=coordination.safe_error(exc),
                        context_retained=True)
             progress("cleanup", completed=1, total=1)
@@ -2312,38 +2331,31 @@ def main(argv=None):
             context = Path(result.get("context_dir", "")) if result.get("context_dir") else None
         else:
             root = resolve_runtime(args.workspace, args.runtime_root)
-            if args.command == "status":
-                if args.artifact:
-                    paging_started = time.perf_counter()
-                    result, scope = read_artifact(root, args.request_id, args.artifact,
-                                                  scope=args.artifact_scope, pointer=args.pointer,
-                                                  offset=args.offset, page_size=args.page_size,
-                                                  string_offset=args.string_offset)
-                    runtime_response = scope == "runtime"
-                else:
-                    result = status(root, args.request_id, summary=args.summary)
-            elif args.command == "view":
+            if args.command == "view":
                 if not args.request_id or not (args.artifact or args.requests_file):
                     raise ValueError("view requires --request-id and --artifact or --requests-file")
                 if args.artifact and args.requests_file:
                     raise ValueError("view accepts either --artifact or --requests-file")
+            if args.command in ("status", "view") and args.artifact:
                 paging_started = time.perf_counter()
-                if args.requests_file:
-                    try:
-                        result = batch_artifact_views(root, args.request_id,
-                                                      coordination.read_json(args.requests_file), offset=args.offset)
-                    except (OSError, ValueError) as exc:
-                        result = {"request_id": args.request_id, "code": "evidence.invalid-view-requests",
-                                  "error": coordination.safe_error(exc), "pointer": "/requests_file",
-                                  "terminal": False, "recoverable": True, "view_complete": False,
-                                  "complete": False, "results": []}
-                    code = 0 if result["complete"] and all("error" not in row for row in result["results"]) else 3
-                else:
-                    result, scope = read_artifact(root, args.request_id, args.artifact,
-                                                  scope=args.artifact_scope, pointer=args.pointer,
-                                                  offset=args.offset, page_size=args.page_size,
-                                                  string_offset=args.string_offset)
-                    runtime_response = scope == "runtime"
+                result, scope = read_artifact(root, args.request_id, args.artifact,
+                                              scope=args.artifact_scope, pointer=args.pointer,
+                                              offset=args.offset, page_size=args.page_size,
+                                              string_offset=args.string_offset)
+                runtime_response = scope == "runtime"
+            elif args.command == "status":
+                result = status(root, args.request_id, summary=args.summary)
+            elif args.command == "view":
+                paging_started = time.perf_counter()
+                try:
+                    result = batch_artifact_views(root, args.request_id,
+                                                  coordination.read_json(args.requests_file), offset=args.offset)
+                except (OSError, ValueError) as exc:
+                    result = {"request_id": args.request_id, "code": "evidence.invalid-view-requests",
+                              "error": coordination.safe_error(exc), "pointer": "/requests_file",
+                              "terminal": False, "recoverable": True, "view_complete": False,
+                              "complete": False, "results": []}
+                code = 0 if result["complete"] and all("error" not in row for row in result["results"]) else 3
             elif args.command == "cancel":
                 result = cancel(root, args.request_id)
             elif args.command == "step":

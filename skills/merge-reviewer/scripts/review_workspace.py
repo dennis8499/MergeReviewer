@@ -873,6 +873,7 @@ def build(args, api) -> dict:
             actual = validate_root(candidate, api)
             object_format = str(api.run_git(actual, ["rev-parse", "--show-object-format"])).strip()
             require(object_format in ("sha1", "sha256"), "unsupported Git object format")
+            api.validate_snapshot_pack_path(actual, context, record["id"], object_format=object_format)
             record["_preflight_object_format"] = object_format
             record["head_sha"] = api.verified_commit(actual, "HEAD")
             if candidate != seed:

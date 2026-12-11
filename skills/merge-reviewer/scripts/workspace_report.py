@@ -859,6 +859,8 @@ def render(result, manifest):
             finding = assessment.get("finding_id")
             related = f" [{finding}](#finding-{finding})" if finding and outcome == "觸發缺陷" else ""
             details.append(f"{indent}- {'。'.join(cell(value) for value in (outcome, trigger) if value)}{related}")
+        if unavailable := assessment.get("web_search_unavailable_reason"):
+            details.append(f"{indent}- Web Search 無法使用（{cell(unavailable)}）")
         for source in assessment.get("sources", []):
             details.append(f"{indent}- {cell(source['kind'])} · {cell(source['scope'])} <{redact(source['url'])}>")
         labels = ("使用條件", "套件來源", "版本依據")

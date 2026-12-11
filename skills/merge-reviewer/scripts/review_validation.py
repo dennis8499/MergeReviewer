@@ -197,13 +197,16 @@ def dependency_assessment_errors(row, candidate, place, *, online, finding_ids):
             yield assessment_path + ".origin", "dependency assessment needs a confirmed package origin"
         if local_candidate and origin == "public":
             yield assessment_path + ".origin", "a captured local dependency needs local evidence"
-        upstream = reviewed and online and origin == "public"
+        search_unavailable = text_present(assessment.get("web_search_unavailable_reason")) and origin == "public"
+        if "web_search_unavailable_reason" in assessment and not search_unavailable:
+            yield assessment_path + ".web_search_unavailable_reason", "public dependency needs a concrete Web Search unavailability reason"
+        upstream = reviewed and online and origin == "public" and not search_unavailable
         needs_upstream |= upstream
         sources = assessment.get("sources", [])
         if not isinstance(sources, list) or not all(upstream_source_valid(source) for source in sources):
             yield assessment_path + ".sources", "upstream sources need public URLs, source types and checked scope"
-        elif sources and (not online or origin != "public" or local_candidate):
-            yield assessment_path + ".sources", "upstream sources need online scope and a public package"
+        elif sources and (not online or origin != "public" or local_candidate or (reviewed and search_unavailable)):
+            yield assessment_path + ".sources", "upstream sources need available Web Search and a public package in online scope"
         else:
             links.update(source["url"] for source in sources)
             if upstream and not any(substantive_upstream_source(source) for source in sources):

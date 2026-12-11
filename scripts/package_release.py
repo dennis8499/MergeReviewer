@@ -7,7 +7,8 @@ import argparse
 import re
 import sys
 from pathlib import Path
-from zipfile import ZIP_STORED, ZipFile, ZipInfo
+from tempfile import NamedTemporaryFile
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 
 SEMVER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
@@ -24,55 +25,69 @@ class ReleasePackageError(ValueError):
     """Raised when a release package cannot be built safely."""
 
 
-def read_version(version_file: Path) -> str:
+def _read_version_payload(version_file: Path) -> tuple[str, bytes]:
     try:
-        version = version_file.read_text(encoding="utf-8").strip()
-    except OSError as error:
+        payload = canonical_bytes(version_file)
+        version = payload.decode("utf-8").strip()
+    except (OSError, UnicodeError) as error:
         raise ReleasePackageError(f"unable to read version file: {version_file}") from error
 
     if not SEMVER.fullmatch(version):
         raise ReleasePackageError(
             f"version must be valid SemVer in X.Y.Z form: {version!r}"
         )
-    return version
+    return version, payload
+
+
+def read_version(version_file: Path) -> str:
+    return _read_version_payload(version_file)[0]
 
 
 def build_release(
     *,
     tag: str,
-    version_file: Path,
     skill_dir: Path,
     output_dir: Path,
+    version_file: Path | None = None,
 ) -> Path:
-    version = read_version(version_file)
+    if not skill_dir.is_dir():
+        raise ReleasePackageError(f"skill directory does not exist: {skill_dir}")
+    packaged_version = skill_dir / "VERSION"
+    version, version_payload = _read_version_payload(packaged_version)
+    if version_file is not None and version_file != packaged_version:
+        requested_version = read_version(version_file)
+        if requested_version != version:
+            raise ReleasePackageError(f"requested version {requested_version!r} does not match skill VERSION {version!r}")
     expected_tag = f"v{version}"
     if tag != expected_tag:
         raise ReleasePackageError(
             f"tag {tag!r} does not match version {version!r}; expected {expected_tag!r}"
         )
 
-    if not skill_dir.is_dir():
-        raise ReleasePackageError(f"skill directory does not exist: {skill_dir}")
-
     files = sorted(
         path
         for path in skill_dir.rglob("*")
         if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc"
     )
-    if not files:
-        raise ReleasePackageError(f"skill directory is empty: {skill_dir}")
+    if packaged_version not in files:
+        raise ReleasePackageError(f"skill VERSION is missing from archive inputs: {packaged_version}")
 
     output_dir.mkdir(parents=True, exist_ok=True)
     archive_path = output_dir / f"merge-reviewer-{version}.zip"
-    # Fixed metadata and no compressor dependency keep source pins portable.
-    with ZipFile(archive_path, "w", compression=ZIP_STORED) as archive:
-        for path in files:
-            relative_path = path.relative_to(skill_dir).as_posix()
-            info = ZipInfo(f"{ARCHIVE_ROOT}/{relative_path}", (1980, 1, 1, 0, 0, 0))
-            info.create_system = 3
-            info.external_attr = 0o100644 << 16
-            info.compress_type = ZIP_STORED
-            archive.writestr(info, canonical_bytes(path))
+    staging = NamedTemporaryFile(dir=output_dir, prefix=".merge-reviewer-", suffix=".tmp", delete=False)
+    staged_path = Path(staging.name)
+    try:
+        with staging, ZipFile(staging, "w") as archive:
+            for path in files:
+                relative_path = path.relative_to(skill_dir).as_posix()
+                info = ZipInfo(f"{ARCHIVE_ROOT}/{relative_path}", (1980, 1, 1, 0, 0, 0))
+                info.create_system = 3
+                info.external_attr = 0o100644 << 16
+                payload = version_payload if path == packaged_version else canonical_bytes(path)
+                archive.writestr(info, payload, compress_type=ZIP_DEFLATED, compresslevel=9)
+        staged_path.replace(archive_path)
+    finally:
+        staged_path.unlink(missing_ok=True)
     return archive_path
 
 
@@ -82,7 +97,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--version-file",
         type=Path,
-        default=Path("skills/merge-reviewer/VERSION"),
+        help="optional version assertion that must match VERSION in --skill-dir",
     )
     parser.add_argument(
         "--skill-dir",

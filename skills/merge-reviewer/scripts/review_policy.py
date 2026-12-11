@@ -50,18 +50,26 @@ def capture(context, manifest):
     coordination.atomic(path, {**owner, "review_inputs_sha256": _input_digest(manifest)})
 
 
-def verify(context, manifest):
+def verify_capture_identity(context, manifest):
+    """Check frozen inputs without requiring artifacts that cleanup may remove."""
     require_supported_evidence(manifest)
     owner = coordination.read_json(_owner_path(context))
     saved = owner.get("review_inputs_sha256")
     if saved is None and not any(field in manifest for field in INPUT_FIELDS):
-        return
+        return False
     if any(field not in manifest for field in INPUT_FIELDS) or saved != _input_digest(manifest):
         raise ValueError("Frozen review inputs differ from the captured session")
 
     policy = manifest["review_policy"]
     if policy["version"] not in SUPPORTED_VERSIONS:
         raise ValueError("Unsupported frozen review policy")
+    return True
+
+
+def verify(context, manifest):
+    if not verify_capture_identity(context, manifest):
+        return
+    policy = manifest["review_policy"]
     rules = review_runtime.load_view(context, policy["artifact"])["rules"]
     if hashlib.sha256(rules.encode("utf-8")).hexdigest() != policy["sha256"]:
         raise ValueError("Frozen review rules differ from their saved digest")
