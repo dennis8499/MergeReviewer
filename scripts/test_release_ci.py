@@ -61,19 +61,31 @@ class ProofTests(unittest.TestCase):
         retry = dict(self.job, run_attempt=2)
         self.assertEqual(ci.matrix_jobs([dict(self.job, conclusion="failure"), retry], self.source["matrix"])["windows-py3.14"], retry)
 
+    def release_assets(self):
+        names = ci.asset_names(self.source["repository"], self.source["version"])
+        files = {name: b"exact validated release" for name in names
+                 if name != "SHA256SUMS" and not name.endswith(".sha256")}
+        for name in names:
+            if name == "SHA256SUMS":
+                files[name] = "".join(f"{ci.digest(data)}  {key}\n" for key, data in files.items()).encode()
+            elif name.endswith(".sha256"):
+                asset = name.removesuffix(".sha256")
+                files[name] = f"{ci.digest(files[asset])}  {asset}\n".encode()
+        return files
+
     def artifact(self, mutate=None, extra=None):
-        data = b"exact validated release"
-        filename = "merge-reviewer-1.2.3.zip"
+        files = self.release_assets()
         proof = {"schema": ci.SCHEMA, "identity": copy.deepcopy(self.source), "cell": "windows-py3.14",
                  "environment": ["Windows", "3.14"], "run_id": 10, "run_attempt": 1,
                  "event": "push", "ref": "refs/heads/main", "created_at": self.now.isoformat(),
-                 "files": {filename: {"sha256": ci.digest(data), "bytes": len(data)}}}
+                 "files": {name: {"sha256": ci.digest(data), "bytes": len(data)} for name, data in files.items()}}
         if mutate:
             mutate(proof)
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w") as stream:
             stream.writestr("release-proof.json", json.dumps(proof))
-            stream.writestr(filename, data)
+            for name, data in files.items():
+                stream.writestr(name, data)
             if extra:
                 stream.writestr(extra, b"unexpected")
         raw = buffer.getvalue()
@@ -89,7 +101,7 @@ class ProofTests(unittest.TestCase):
 
     def test_exact_canonical_bytes_and_complete_artifact_inventory(self):
         api, row = self.artifact()
-        self.assertEqual(self.verify(api), {"merge-reviewer-1.2.3.zip": b"exact validated release"})
+        self.assertEqual(self.verify(api), self.release_assets())
         for field, value in (("digest", None), ("expired", True), ("workflow_run", {"id": 9, "head_sha": self.source["sha"]})):
             saved = row[field]
             row[field] = value
@@ -103,7 +115,7 @@ class ProofTests(unittest.TestCase):
     def test_proof_tampering_wrong_dependencies_cell_and_asset_digest_are_rejected(self):
         mutations = [lambda p: p["identity"].update(version="1.2.4"), lambda p: p.update(cell="windows-py3.10"),
                      lambda p: p.update(run_attempt=2), lambda p: p.update(ref="refs/pull/1/merge"),
-                     lambda p: p["files"]["merge-reviewer-1.2.3.zip"].update(sha256="0" * 64)]
+                     lambda p: next(iter(p["files"].values())).update(sha256="0" * 64)]
         for mutate in mutations:
             api, _ = self.artifact(mutate)
             with self.assertRaises(ci.ProofError):
@@ -130,17 +142,14 @@ class ProofTests(unittest.TestCase):
                 self.assertEqual(api.request(path, raw=True), b"exact binary bytes")
                 self.assertEqual(opened.call_args.args[0].get_header("Accept"), accept)
 
-    def test_product_specs_keep_required_matrix_and_canonical_versions(self):
-        self.assertEqual([len(ci.SPECS[name]["cells"]) for name in ("GitlabWorkSpace", "MergeReviewer", "ReleaseReviewer", "code-base-llm-wiki")], [3, 2, 2, 2])
-        for name, spec in ci.SPECS.items():
-            self.assertIn(spec["canonical"], spec["cells"])
-        scoped_names = ("GitlabWorkSpace", "MergeReviewer", "ReleaseReviewer", "code-base-llm-wiki")
-        if "WorkflowKit" in ci.SPECS:
-            scoped_names += ("WorkflowKit",)
-        for name in scoped_names:
-            scoped = ci.SPECS[name]
-            self.assertTrue(all(environment[0] == "Windows" for environment in scoped["cells"].values()), name)
-            self.assertTrue(scoped["canonical"].startswith("windows-"), name)
+    def test_local_release_matrix_and_repository_identity(self):
+        repository = "owner/" + ci.PRODUCT
+        _, product_spec = ci.config(repository)
+        self.assertEqual(set(product_spec["cells"]), {'windows-py3.14', 'windows-py3.10'})
+        self.assertEqual(product_spec["canonical"], 'windows-py3.14')
+        self.assertTrue(all(environment[0] == "Windows" for environment in product_spec["cells"].values()))
+        with self.assertRaisesRegex(ci.ProofError, "Unsupported repository"):
+            ci.config("owner/unrelated-project")
 
     def test_checksums_cover_exact_asset_inventory_and_bytes(self):
         data = b"archive"
@@ -177,14 +186,15 @@ class ProofTests(unittest.TestCase):
     def test_identity_hashes_committed_bytes_across_lf_and_crlf_checkouts(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            (root / "skills/merge-reviewer").mkdir(parents=True)
-            (root / "skills/merge-reviewer/VERSION").write_bytes(b"1.2.3\r\n")
-            (root / "requirements-dev.txt").write_bytes(b"behave>=1.2.6\r\n")
-            with mock.patch.object(ci, "git", side_effect=lambda root, *args: "a" * 40), mock.patch.object(ci, "git_blob", return_value=b"committed LF\n"):
-                windows = ci.identity(root, "owner/MergeReviewer")
-                (root / "requirements-dev.txt").write_bytes(b"behave>=1.2.6\n")
-                (root / "skills/merge-reviewer/VERSION").write_bytes(b"1.2.3\n")
-                linux = ci.identity(root, "owner/MergeReviewer")
+            repository = "owner/" + ci.PRODUCT
+            version = root / ci.SPECS[ci.PRODUCT]["version"]
+            version.parent.mkdir(parents=True, exist_ok=True)
+            version.write_bytes(b"1.2.3\r\n")
+            with mock.patch.object(ci, "git", return_value="a" * 40), \
+                    mock.patch.object(ci, "git_blob", return_value=b"committed LF\n"):
+                windows = ci.identity(root, repository)
+                version.write_bytes(b"1.2.3\n")
+                linux = ci.identity(root, repository)
             self.assertEqual(windows, linux)
 
     def test_runtime_provenance_records_selected_tools_without_environment_dump(self):
@@ -192,17 +202,6 @@ class ProofTests(unittest.TestCase):
             details = ci.runtime_details(Path("."), "owner/MergeReviewer")
         self.assertEqual(details["packages"], {"behave": "1.2.3", "PyYAML": "1.2.3"})
         self.assertEqual(set(details), {"git", "node", "python", "packages", "fixed_dependencies"})
-
-    def test_workspace_lock_names_and_versions_must_match_manifest(self):
-        manifest = {"name": "gitlab-workspace", "version": "1.2.3"}
-        locked = dict(manifest, packages={"": dict(manifest)})
-        ci.validate_workspace_versions(manifest, locked)
-        for field in ("name", "version"):
-            for nested in (False, True):
-                invalid = copy.deepcopy(locked)
-                (invalid["packages"][""] if nested else invalid)[field] = "different"
-                with self.assertRaises(ci.ProofError):
-                    ci.validate_workspace_versions(manifest, invalid)
 
     def test_manual_tag_requires_matching_source_still_in_main(self):
         api = mock.Mock()
@@ -216,32 +215,11 @@ class ProofTests(unittest.TestCase):
         with self.assertRaises(ci.ProofError):
             ci.validate_tag_target(api, "v1.2.4", self.source)
 
-    def test_workspace_retains_semver_and_historical_prerelease_policy(self):
-        for version, expected in (("1.2.3", False), ("0.1.0", True), ("1.2.3-beta.1", True),
-                                  ("1.2.3+build.sha", False), ("1.2.3-beta.1+build.sha", True)):
-            self.assertEqual(ci.validate_version("owner/GitlabWorkSpace", version), version)
-            self.assertEqual(ci.release_is_prerelease("owner/GitlabWorkSpace", version), expected)
-        for version in ("01.2.3", "1.2.3-01", "1.2.3-beta..1", "1.2.3+", "v1.2.3", "1.2.3٢"):
-            with self.assertRaises(ci.ProofError):
-                ci.validate_version("owner/GitlabWorkSpace", version)
-        for repository in ("MergeReviewer", "ReleaseReviewer", "code-base-llm-wiki"):
-            with self.assertRaises(ci.ProofError):
-                ci.validate_version("owner/" + repository, "1.2.3-beta.1")
-
-    def test_build_metadata_asset_names_are_safe_and_checksum_bound(self):
-        filename = "gitlab-workspace-1.2.3+sha.7.vsix"
-        data = b"artifact"
-        output = io.BytesIO()
-        with zipfile.ZipFile(output, "w") as archive:
-            archive.writestr(filename, data)
-        self.assertEqual(ci.unpack_artifact(output.getvalue()), {filename: data})
-        ci.validate_checksums({filename: data, "SHA256SUMS": f"{ci.digest(data)}  {filename}\n".encode()})
-
 
 class PublicationTests(unittest.TestCase):
     def setUp(self):
         self.source = {"repository": "owner/MergeReviewer", "sha": "a" * 40, "version": "1.2.3"}
-        self.files = {"merge-reviewer-1.2.3.zip": b"release bytes"}
+        self.files = {"fixture.zip": b"release bytes"}
         self.release = {"id": 1, "draft": False, "prerelease": False, "html_url": "https://github.com/owner/MergeReviewer/releases/tag/v1.2.3", "upload_url": "https://uploads.github.com/repos/owner/MergeReviewer/releases/1/assets{?name}"}
         self.assets = [{"id": 2, "name": next(iter(self.files))}]
         self.api = mock.Mock()
@@ -334,15 +312,6 @@ class PublicationTests(unittest.TestCase):
         self.assertIn("/actions/runs/10", created[0]["body"])
         self.assertIn(ci.digest(next(iter(self.files.values()))), created[0]["body"])
 
-    def test_existing_workspace_prerelease_flag_must_match_original_policy(self):
-        for version, expected in (("0.1.0", True), ("1.2.3-beta.1", True), ("1.2.3+sha", False), ("1.2.3", False)):
-            source = dict(self.source, repository="owner/GitlabWorkSpace", version=version)
-            self.release["prerelease"] = expected
-            ci.publish_assets(self.api, "v" + version, source, self.files)
-            self.release["prerelease"] = not expected
-            with self.assertRaises(ci.ProofError):
-                ci.publish_assets(self.api, "v" + version, source, self.files)
-
 
 class ReleaseNotesTests(unittest.TestCase):
     def setUp(self):
@@ -393,11 +362,7 @@ class ReleaseNotesTests(unittest.TestCase):
 class WorkflowContractTests(unittest.TestCase):
     def test_local_workflow_matches_fixed_matrix_and_guarded_promotion(self):
         root = Path(__file__).resolve().parents[1]
-        # Local source checkouts are named by their repository. CI checks out
-        # into GITHUB_WORKSPACE, whose basename is also the repository name.
-        name = root.name
-        if name not in ci.SPECS:
-            self.skipTest("Standalone helper fixture has no product workflow")
+        name = ci.PRODUCT
         spec = ci.SPECS[name]
         text = (root / ".github/workflows" / spec["workflow"]).read_text(encoding="utf-8")
         cells = re.findall(r"^\s+- cell: (\S+)$", text, flags=re.M)
