@@ -1,4 +1,4 @@
-"""Repairable drafts may opt in to retaining evidence; fatal failures never do."""
+"""Retain unknown contexts; known fatal evidence failures must not be retried."""
 from __future__ import annotations
 
 import json
@@ -87,7 +87,14 @@ class ReportRetryTests(ReviewFixture):
                 with self.assertRaises(ValueError) as raised:
                     review_report.publish_report(context, self.save(context, draft), retain_on_validation_error=True)
                 self.assertNotIsInstance(raised.exception, workspace_report.DraftValidationError)
-                self.assertFalse(context.exists())
+                if failure == "schema":
+                    # An unrecognized context may belong to a different helper;
+                    # preserve it instead of deleting another version's evidence.
+                    self.assertTrue(context.is_dir())
+                    self.assertEqual("invalid", json.loads((context / "manifest.json").read_text(encoding="utf-8"))["schema"])
+                else:
+                    self.assertFalse(context.exists())
+                self.assertFalse((self.repo / "review-reports").exists())
 
     def test_tampered_search_is_fatal_and_not_retained(self):
         self.make_repo("consumer")
