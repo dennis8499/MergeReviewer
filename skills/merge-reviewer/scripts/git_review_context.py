@@ -141,6 +141,12 @@ def capture_diagnostic(exc: Exception) -> dict[str, Any]:
 
 def _git_environment(env: Mapping[str, str] | None = None, *, allow_fetch: bool = False) -> dict[str, str]:
     command_env = os.environ.copy()
+    # Git hooks and parent tools may export a different repository or index.
+    # Only an explicit evidence-store override may replace the selected repo.
+    for key in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+                "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE", "GIT_IMPLICIT_WORK_TREE", "GIT_PREFIX"):
+        command_env.pop(key, None)
     if env:
         command_env.update(env)
     command_env.update(GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1",
