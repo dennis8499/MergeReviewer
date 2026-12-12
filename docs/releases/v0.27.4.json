@@ -1,9 +1,9 @@
 {
-  "candidate": "3df6f10c5f76deea482404d738f99e98a7f58cd1",
+  "candidate": "c708475f0c2c0222c5dc3fbaa9c4e81c70521a43",
   "dependencies": {},
   "previousTag": "v0.27.3",
   "repository": "MergeReviewer",
-  "runId": "20261212T101116Z-549df81d",
+  "runId": "20261212T102622Z-854c510b",
   "schema": "workspace-release/v1",
   "targetVersion": "0.27.4"
 }
