@@ -300,6 +300,7 @@ def safe_relative_git_path(value: str) -> bool:
 
 def remove_tree(path: Path) -> None:
     """Remove a temporary tree even when Git created read-only object files."""
+    path = review_session.filesystem_path(path)
     if not path.exists():
         return
 

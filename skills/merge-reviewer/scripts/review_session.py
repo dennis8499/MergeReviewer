@@ -155,9 +155,24 @@ def retry_writable(function, target: str, _error) -> None:
     function(target)
 
 
+def filesystem_path(path: str | Path) -> Path:
+    """Use extended Windows paths only after the caller has checked ownership."""
+    path = Path(path).absolute()
+    if os.name != "nt":
+        return path
+    value = str(path)
+    if value.startswith("\\\\?\\"):
+        return path
+    if value.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + value[2:])
+    return Path("\\\\?\\" + value)
+
+
 def _remove_tree(path: Path) -> None:
     # Keep the verified owner marker until every other child is gone. A pack
     # ACL failure must leave a session that the next cleanup can still own.
+    display_path = path
+    path = filesystem_path(path)
     marker = path / OWNER_FILE
     ownership = marker.read_bytes()
     identity = (path.stat().st_dev, path.stat().st_ino)
@@ -187,7 +202,7 @@ def _remove_tree(path: Path) -> None:
                     stream.write(ownership)
         except OSError:
             pass
-        raise SessionError(f"審查暫存清理失敗，請手動檢查：{path}（{exc}）") from exc
+        raise SessionError(f"審查暫存清理失敗，請手動檢查：{display_path}（{exc}）") from exc
 
 
 def cleanup_session(requested: str | Path) -> bool:

@@ -3,6 +3,8 @@ from __future__ import annotations
 import ctypes
 import os
 from pathlib import Path
+import shutil
+import sys
 import tempfile
 import uuid
 import unittest
@@ -11,6 +13,7 @@ from unittest import mock
 from tests.support import load_module
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "merge-reviewer" / "scripts"
+sys.path.insert(0, str(SCRIPTS))
 SESSION = load_module("merge_reviewer_session_tests", SCRIPTS / "review_session.py")
 
 
@@ -30,6 +33,70 @@ class ReviewSessionTests(unittest.TestCase):
         self.assertTrue(SESSION.cleanup_session(context))
         self.assertFalse(context.exists())
         self.assertFalse(SESSION.cleanup_session(context))
+
+    @unittest.skipUnless(os.name == "nt", "Windows extended paths are platform-specific")
+    def test_cleanup_removes_owned_pack_files_beyond_windows_max_path(self) -> None:
+        context = SESSION.create_session(self.root / "long-context")
+        extended = Path("\\\\?\\" + str(context))
+        pack_dir = extended / ("a" * 80) / ("b" * 80) / "objects" / "pack"
+        pack_dir.mkdir(parents=True)
+        pack = pack_dir / ("snapshot-" + "1" * 40 + ".pack")
+        pack.write_bytes(b"fixture")
+        self.assertGreater(len(str(pack)) - 4, 260)
+        try:
+            self.assertTrue(SESSION.cleanup_session(context))
+            self.assertFalse(context.exists())
+        finally:
+            # Only the fresh, verified test fixture may be removed on failure.
+            if context.exists():
+                self.assertTrue(context.resolve().is_relative_to(self.root.resolve()))
+                self.assertTrue((context / SESSION.OWNER_FILE).is_file())
+                shutil.rmtree(extended)
+
+    @unittest.skipUnless(os.name == "nt", "Windows extended paths are platform-specific")
+    def test_owned_cache_cleanup_handles_long_paths_and_rejects_a_sibling(self) -> None:
+        import review_coordinator
+
+        cache = self.root / "cache"
+        cache.mkdir()
+        owned = cache / "owned"
+        owned.mkdir()
+        extended = Path("\\\\?\\" + str(owned.resolve()))
+        deep = extended / ("a" * 80) / ("b" * 80) / "objects"
+        deep.mkdir(parents=True)
+        (deep / ("x" * 70)).write_bytes(b"fixture")
+        outside = self.root / "outside"
+        outside.mkdir()
+        sentinel = outside / "keep.txt"
+        sentinel.write_text("keep", encoding="utf-8")
+        try:
+            with self.assertRaisesRegex(ValueError, "outside the owned cache"):
+                review_coordinator.remove_owned(outside, cache)
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "keep")
+            review_coordinator.remove_owned(owned, cache)
+            self.assertFalse(owned.exists())
+        finally:
+            if owned.exists():
+                self.assertTrue(owned.resolve().is_relative_to(cache.resolve()))
+                shutil.rmtree(extended)
+
+    @unittest.skipUnless(os.name == "nt", "Windows extended paths are platform-specific")
+    def test_temporary_tree_cleanup_handles_long_paths(self) -> None:
+        import git_review_context
+
+        temporary = self.root / "capture-temp"
+        temporary.mkdir()
+        extended = Path("\\\\?\\" + str(temporary.resolve()))
+        deep = extended / ("a" * 80) / ("b" * 80)
+        deep.mkdir(parents=True)
+        (deep / ("x" * 70)).write_bytes(b"fixture")
+        try:
+            git_review_context.remove_tree(temporary)
+            self.assertFalse(temporary.exists())
+        finally:
+            if temporary.exists():
+                self.assertTrue(temporary.resolve().is_relative_to(self.root.resolve()))
+                shutil.rmtree(extended)
 
     def test_unowned_and_existing_paths_are_preserved(self) -> None:
         context = self.root / "caller-owned"
@@ -109,7 +176,7 @@ class ReviewSessionTests(unittest.TestCase):
         (blocked / "snapshot.idx").write_bytes(b"temporary pack")
         original = SESSION.shutil.rmtree
         def fail_pack(path, *args, **kwargs):
-            if Path(path) == blocked:
+            if Path(path).name == blocked.name:
                 raise PermissionError("synthetic pack ACL")
             return original(path, *args, **kwargs)
         with mock.patch.object(SESSION.shutil, "rmtree", side_effect=fail_pack):

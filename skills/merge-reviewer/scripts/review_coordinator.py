@@ -151,7 +151,11 @@ def remove_owned(path, parent):
     path, parent = plain(path).resolve(), plain(parent).resolve()
     if not path.is_relative_to(parent) or path == parent:
         raise ValueError("Refusing cleanup outside the owned cache.")
-    for directory, folders, files in os.walk(path, followlinks=False):
+    import review_session
+    path = review_session.filesystem_path(path)
+    def reject_walk_error(error):
+        raise error
+    for directory, folders, files in os.walk(path, followlinks=False, onerror=reject_walk_error):
         for name in folders + files:
             plain(Path(directory) / name)
     shutil.rmtree(path)
