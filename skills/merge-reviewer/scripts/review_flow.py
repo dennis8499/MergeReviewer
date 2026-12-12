@@ -825,17 +825,18 @@ def operation_preflight(operations, manifest=None, line_counts=None):
 
 def _pack_receipt(context, manifest):
     import review_workspace as workspace
+    filesystem_context = review_session.filesystem_path(context)
     packs = []
     for repo in manifest.get("repositories", []):
         if repo.get("state") != "captured" or not isinstance(repo.get("snapshot"), dict):
             continue
-        pack_dir = workspace.evidence_repository(context, repo) / "objects" / "pack"
+        pack_dir = review_session.filesystem_path(workspace.evidence_repository(context, repo)) / "objects" / "pack"
         if not pack_dir.exists():
             continue
         for item in sorted(pack_dir.iterdir()):
             if item.is_symlink() or not item.is_file():
                 raise ValueError("Captured pack directory contains an unexpected entry")
-            packs.append({"path": item.relative_to(context).as_posix(), "size": item.stat().st_size,
+            packs.append({"path": item.relative_to(filesystem_context).as_posix(), "size": item.stat().st_size,
                           "sha256": coordination.file_digest(item)})
     return packs
 

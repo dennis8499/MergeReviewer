@@ -98,6 +98,36 @@ class ReviewSessionTests(unittest.TestCase):
                 self.assertTrue(temporary.resolve().is_relative_to(self.root.resolve()))
                 shutil.rmtree(extended)
 
+    @unittest.skipUnless(os.name == "nt", "Windows extended paths are platform-specific")
+    def test_pack_receipt_reads_and_detects_changes_to_long_pack_files(self) -> None:
+        import hashlib
+        import review_flow
+        import review_workspace
+
+        context = self.root / ("c" * 140)
+        context.mkdir()
+        extended = Path("\\\\?\\" + str(context.resolve()))
+        pack_dir = extended / "snapshot.git" / "objects" / "pack"
+        pack_dir.mkdir(parents=True)
+        name = "snapshot-" + ("1" * 40) + ".pack"
+        pack = pack_dir / name
+        pack.write_bytes(b"original")
+        self.assertGreater(len(str(pack)) - 4, 260)
+        manifest = {"repositories": [{"state": "captured", "snapshot": {}}]}
+        try:
+            with mock.patch.object(review_workspace, "evidence_repository", return_value=context / "snapshot.git"):
+                receipt = review_flow._pack_receipt(context, manifest)
+                self.assertEqual(receipt, [{"path": "snapshot.git/objects/pack/" + name,
+                                            "size": 8, "sha256": hashlib.sha256(b"original").hexdigest()}])
+                pack.write_bytes(b"changed")
+                self.assertNotEqual(receipt, review_flow._pack_receipt(context, manifest))
+                (pack_dir / "unexpected-directory").mkdir()
+                with self.assertRaisesRegex(ValueError, "unexpected entry"):
+                    review_flow._pack_receipt(context, manifest)
+        finally:
+            self.assertTrue(context.resolve().is_relative_to(self.root.resolve()))
+            shutil.rmtree(extended)
+
     def test_unowned_and_existing_paths_are_preserved(self) -> None:
         context = self.root / "caller-owned"
         context.mkdir()
