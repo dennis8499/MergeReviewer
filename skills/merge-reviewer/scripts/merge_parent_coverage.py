@@ -2,6 +2,29 @@
 POLICY = "necessary-merge-parents/v1"
 
 
+def patch_blobs(repo):
+    """Index missing text sides of captured parent diffs, outside selectable sources."""
+    merges = (repo.get("native") or {}).get("merge_commits", [])
+    if not merges:
+        return {}
+    active = {p for row in repo["changed_files"] for p in (row["path"], row.get("old_path")) if p}
+    known = {(item["path"], item["blob_sha"], item.get("mode")) for source in repo["sources"].values()
+             for item in source["files"] if item["kind"] == "blob" and item["path"] in active}
+    index = {}
+    for merge in merges:
+        for view in merge["parent_views"]:
+            filename = f"repos/{repo['id']}/native/merge-{merge['sha'][:12]}-parent-{view['position']}.patch"
+            for change in view["changes"]:
+                if change.get("binary"):
+                    continue
+                for side, key in enumerate(("old", "new")):
+                    path = (change.get("old_path") or change["path"]) if side == 0 else change["path"]
+                    oid, mode = change.get(key + "_blob"), change.get(key + "_mode")
+                    if path in active and mode in ("100644", "100755") and (path, oid, mode) not in known:
+                        index.setdefault(filename, []).append([side, path, oid, mode])
+    return index
+
+
 def required(changes, merges, final_paths=None):
     active = {path for change in changes for path in (change.get("path"), change.get("old_path")) if path}
     result = []

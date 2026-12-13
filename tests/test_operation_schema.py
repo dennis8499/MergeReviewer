@@ -38,7 +38,7 @@ class OperationSchemaTests(unittest.TestCase):
                 self.assertIsNone(flow.operation_preflight(operation))
                 unknown = [{**operation[0], "not_an_argument": True}]
                 self.assertEqual("authoring.invalid-operation-argument", flow.operation_preflight(unknown)["code"])
-        self.assertEqual(set(author.ROW_KEYS) | author.TEXT_LISTS | {"summary"}, set(contracts["author"]["update_fields"]))
+        self.assertEqual(set(author.ROW_KEYS) | author.TEXT_LISTS | {"summary", "replace_findings"}, set(contracts["author"]["update_fields"]))
         self.assertEqual("array[string]", contracts["search"]["fields"]["repo"]["type"])
 
     def test_schema_and_help_work_without_runtime_or_request(self):
@@ -65,7 +65,7 @@ class OperationSchemaTests(unittest.TestCase):
     def test_author_nested_schema_describes_partial_merges_lists_citations_and_findings(self):
         value = schema.describe("author")
         properties = value["operations"]["author"]["update_schema"]["properties"]
-        self.assertEqual(set(author.ROW_KEYS) | author.TEXT_LISTS | {"summary"}, set(properties))
+        self.assertEqual(set(author.ROW_KEYS) | author.TEXT_LISTS | {"summary", "replace_findings"}, set(properties))
         self.assertEqual("array", properties["tests_not_executed"]["type"])
         self.assertEqual("string", properties["tests_not_executed"]["items"]["type"])
         self.assertEqual(["action", "owner"], properties["next_steps"]["items"]["required"])

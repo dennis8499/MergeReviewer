@@ -285,7 +285,7 @@ class DependencyAssessmentPublicationTests(ReviewFixture):
             "start", "--workspace", str(self.repo), "--project", str(self.repo), "--base", "main", "--head", "feature",
             "--runtime-root", str(self.root / "r"), "--draft-format", "compact",
         ]))
-        self.assertEqual(review_policy.ASSESSMENT_VERSION, started["review_policy"]["version"])
+        self.assertEqual(review_policy.VERSION, started["review_policy"]["version"])
         runtime, request = Path(started["runtime_root"]), started["request_id"]
         context = Path(started["context_dir"])
         manifest = workspace.load(context)

@@ -2,11 +2,15 @@
 
 單 Repo 的 `impact_coverage` 和 `coverage[].impact_ids` 用空陣列，本機支援引用放入 coverage 或 finding。跨 Repo 依固定契約建立可連通的影響鏈。
 
-支援 `atomic_authoring` 時，用 `step` 保存已完成的判斷。`updates` 的 coverage／boundary／parent／Repo／impact／finding 依對應鍵合併，其餘陣列整體替換。`expected_draft_sha256` 取自 status 或上次 author，衝突時先讀目前草稿。
+支援 `atomic_authoring` 時，用 `step` 保存已完成的判斷。`updates` 的 coverage／boundary／parent／Repo／impact／finding 依對應鍵合併，`dependency_reviews` 依 `candidate_id` 合併，其餘陣列整體替換。`expected_draft_sha256` 取自 status 或上次 author，衝突時先讀目前草稿。
 
 ~~~json
 [{"id":"save-chain-1","op":"author","expected_draft_sha256":"<目前草稿 SHA-256>","updates":{"summary":"本次固定變更的工程結論","coverage":[{"change_id":"<change ID>","status":"reviewed","reason":"已核對適用路徑與安全反例。","evidence":[{"read_id":"<已保存 read ID>","line_start":1,"line_end":3}]}]},"checkpoint":{"completed_operation_ids":["<已保存 operation ID>"],"unread_evidence":[],"open_questions":[],"next_action":"檢查下一條契約鏈。"}}]
 ~~~
+
+支援 `replace_findings` 時，撤回或重新排序用 `updates.replace_findings` 一次送出完整陣列（依嚴重度排列，編號自 F-001 連續）。清空用 `{"replace_findings":[]}`。同筆不能再傳 `findings`，單獨傳 `findings: []` 仍維持既有項目。刪除、改寫或重用已引用的編號時，須同筆明確更新受影響的 `dependency_reviews[].assessment` 或整筆 `package_changes`，重新核對引用。驗證失敗時草稿與 checkpoint 均保留原狀。
+
+新請求使用 `review-agent/v4`。實際重現須在 finding 附 `reproduction`，例如 `{"steps":"執行 pytest tests/test_total.py","environment":"Python 3.14，固定 head","observed":"預期 30，回傳 13"}`。靜態推導用 `code-derived` 並省略該欄。修改先前紀錄時可傳 null 清除。
 
 以 `saved=true` 確認保存，留存回應的 hash 與 checkpoint。同 ID／同內容可重送。checkpoint 記錄續作進度，coverage 由草稿操作更新。`checkpoint_current`／`check_current` 表示對應目前草稿，完整診斷用 `check`。summary 寫工程結論。
 

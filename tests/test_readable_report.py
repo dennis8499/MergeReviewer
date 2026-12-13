@@ -190,11 +190,11 @@ class ReadableReportTests(unittest.TestCase):
         self.assertIn("<!-- merge-confirmations:start -->", scope)
         self.assertIn("Q-001 已完成核對", scope)
         edited = text.replace("- [ ] Q-001 已完成核對", "- [x] Q-001 已完成核對")
-        self.assertEqual(report_receipt.create(text)["static_body_sha256"],
-                         report_receipt.create(edited)["static_body_sha256"])
+        self.assertEqual(report_receipt.create(text, review_outcome=result)["static_body_sha256"],
+                         report_receipt.create(edited, review_outcome=result)["static_body_sha256"])
         changed = text.replace("總額應為 30。", "總額應為 13。")
-        self.assertNotEqual(report_receipt.create(text)["static_body_sha256"],
-                            report_receipt.create(changed)["static_body_sha256"])
+        self.assertNotEqual(report_receipt.create(text, review_outcome=result)["static_body_sha256"],
+                            report_receipt.create(changed, review_outcome=result)["static_body_sha256"])
 
     def test_empty_single_and_legacy_reports_keep_their_distinct_contracts(self):
         for label, amount, engineering in (("empty", 0, True), ("singleton", 1, True), ("legacy", 3, False)):

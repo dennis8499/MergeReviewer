@@ -20,6 +20,33 @@ notes = importlib.util.module_from_spec(notes_spec)
 notes_spec.loader.exec_module(notes)
 
 
+class CanonicalArchiveTests(unittest.TestCase):
+    def test_clean_inventory_and_bytes_are_required(self):
+        def archive(rows):
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, "w") as output:
+                for name, body in rows:
+                    entry = zipfile.ZipInfo("merge-reviewer/" + name)
+                    entry.create_system = 3
+                    entry.external_attr = 0o100644 << 16
+                    output.writestr(entry, body)
+            return data.getvalue()
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            skill = root / "skills" / "merge-reviewer"
+            skill.mkdir(parents=True)
+            rows = [("VERSION", b"0.27.3\n"), ("SKILL.md", b"tracked\n")]
+            for name, body in rows:
+                (skill / name).write_bytes(body.replace(b"\n", b"\r\n"))
+            listing = "".join("skills/merge-reviewer/" + name + "\0" for name, _ in rows)
+            with mock.patch.object(ci, "git", return_value=listing):
+                ci.verify_skill_archive(root, archive(rows))
+                for bad in (rows[:1], rows + [("scratch.txt", b"extra")], rows[:1] + [("SKILL.md", b"edited")]):
+                    with self.assertRaises(ci.ProofError):
+                        ci.verify_skill_archive(root, archive(bad))
+
+
 class ProofTests(unittest.TestCase):
     def setUp(self):
         self.now = ci.utcnow()

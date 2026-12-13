@@ -134,6 +134,32 @@ def validate_checksums(files):
             require(filename in files and digest(files[filename]) == expected_digest, "Checksum differs: " + filename)
 
 
+def verify_skill_archive(root, data):
+    """Check the canonical ZIP against the clean CI checkout, including untracked extras."""
+    from importlib.util import module_from_spec, spec_from_file_location
+    spec = spec_from_file_location("package_release", Path(__file__).with_name("package_release.py"))
+    packager = module_from_spec(spec)
+    spec.loader.exec_module(packager)
+    prefix = "skills/merge-reviewer/"
+    tracked = git(root, "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", prefix)
+    expected = {name.removeprefix("skills/"): root / name for name in tracked.split("\0")
+                if name.startswith(prefix) and "__pycache__" not in Path(name).parts and not name.endswith(".pyc")}
+    require("merge-reviewer/VERSION" in expected, "Missing tracked Skill version")
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            names = archive.namelist()
+            require(len(names) == len(set(names)) and set(names) == set(expected),
+                    "Canonical ZIP inventory differs from tracked Skill files")
+            for entry in archive.infolist():
+                path = expected[entry.filename]
+                require(path.is_file() and not path.is_symlink() and entry.external_attr >> 16 == 0o100644,
+                        "Invalid canonical ZIP entry: " + entry.filename)
+                require(archive.read(entry) == packager.canonical_bytes(path),
+                        "Canonical ZIP content differs: " + entry.filename)
+    except zipfile.BadZipFile as exc:
+        raise ProofError("Invalid canonical Skill ZIP") from exc
+
+
 def record(root, repository, cell, directory):
     source = identity(root, repository)
     _, spec = config(repository)
@@ -151,6 +177,7 @@ def record(root, repository, cell, directory):
             path = root / "dist" / name
             require(path.is_file() and not path.is_symlink(), "Missing canonical asset: " + name)
             data = path.read_bytes()
+            verify_skill_archive(root, data)
             (directory / name).write_bytes(data)
             files[name] = {"sha256": digest(data), "bytes": len(data)}
     runtime = runtime_details(root, repository)

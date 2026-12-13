@@ -6,7 +6,8 @@ from pathlib import Path
 
 START = "<!-- merge-confirmations:start -->"
 END = "<!-- merge-confirmations:end -->"
-POLICY = "merge-report-static-body/v1"
+LEGACY_POLICY = "merge-report-static-body/v1"
+POLICY = "merge-report-static-body/v2"
 OUTCOME = "MergeReviewOutcome/v1"
 
 
@@ -87,14 +88,38 @@ def static_body(body):
     first, last = body.index(START), body.index(END)
     # Markers must remain separate complete lines, not parts of edited prose.
     if (first and body[first - 1] != "\n") or (last and body[last - 1] != "\n"):
-        raise ValueError("Manual confirmation marker boundaries changed.")
+        raise ValueError("Manual confirmation markers or boundaries changed.")
     return body[:first + len(START)] + "\n<editable-human-confirmations>\n" + body[last:]
 
 
+def _fixed_digest(raw, bounds):
+    if bounds is None:
+        return hashlib.sha256(raw).hexdigest()
+    # With no editable rows, START's final LF is also END's leading LF.
+    # Check both complete marker lines below even when that byte is shared.
+    if not (isinstance(bounds, list) and len(bounds) == 2 and
+            all(type(n) is int and n > 0 for n in bounds) and sum(bounds) <= len(raw) + 1):
+        raise ValueError("Invalid manual confirmation markers or boundaries.")
+    left, right = bounds
+    fixed, tail = raw[:left], raw[-right:]
+    if (not fixed.endswith(("\n" + START + "\n").encode()) or
+            not tail.startswith(("\n" + END + "\n").encode()) or
+            raw.count(START.encode()) != 1 or raw.count(END.encode()) != 1):
+        raise ValueError("The published report fixed body changed or manual markers moved.")
+    return hashlib.sha256(fixed + b"<editable-human-confirmations>" + tail).hexdigest()
+
+
 def create(body, *, review_outcome=None):
+    """Only a validated pending outcome authorizes the renderer's manual block."""
     raw = body.encode("utf-8")
+    bounds = None
+    if review_outcome and review_outcome["pending_confirmation_count"] > 0:
+        # All source/prose marker collisions are escaped by the renderer. Store
+        # byte counts from opposite ends so edits may change length, not scope.
+        bounds = [raw.index(START.encode()) + len(START) + 1,
+                  len(raw) - raw.index(END.encode()) + 1]
     value = {"policy": POLICY, "report_sha256": hashlib.sha256(raw).hexdigest(),
-             "static_body_sha256": hashlib.sha256(static_body(body).encode("utf-8")).hexdigest()}
+             "fixed_byte_counts": bounds, "static_body_sha256": _fixed_digest(raw, bounds)}
     if review_outcome is not None:
         value["review_outcome"] = review_outcome
     return value
@@ -117,10 +142,18 @@ def verify(job):
         if hashlib.sha256(raw).hexdigest() != job.get("report_sha256"):
             raise ValueError("The previously staged report changed; it was not replaced.")
         return {"verified": True, "policy": "legacy-full-report", "manual_record_changed": False}
-    if not isinstance(receipt, dict) or receipt.get("policy") != POLICY:
+    if not isinstance(receipt, dict) or receipt.get("policy") not in (POLICY, LEGACY_POLICY):
         raise ValueError("Unsupported publication receipt policy.")
-    actual = create(raw.decode("utf-8"))
-    if actual["static_body_sha256"] != receipt.get("static_body_sha256"):
+    changed = hashlib.sha256(raw).hexdigest() != receipt.get("report_sha256")
+    body = raw.decode("utf-8")
+    if receipt["policy"] == LEGACY_POLICY:
+        digest = hashlib.sha256(static_body(body).encode("utf-8")).hexdigest()
+    else:
+        bounds = receipt.get("fixed_byte_counts")
+        pending = receipt.get("review_outcome", {}).get("pending_confirmation_count", 0)
+        if (bounds is not None) != (pending > 0):
+            raise ValueError("Publication receipt and manual confirmation range disagree.")
+        digest = _fixed_digest(raw, bounds)
+    if digest != receipt.get("static_body_sha256"):
         raise ValueError("The published report's fixed body changed; it was not replaced.")
-    return {"verified": True, "policy": POLICY,
-            "manual_record_changed": actual["report_sha256"] != receipt.get("report_sha256")}
+    return {"verified": True, "policy": receipt["policy"], "manual_record_changed": changed}

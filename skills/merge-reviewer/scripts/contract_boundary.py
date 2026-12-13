@@ -23,15 +23,33 @@ def changes(manifest):
             for index, row in enumerate(manifest.get("required_coverage", []), 1)]
 
 
-def validate_v2(draft, manifest, contracts, nodes, graph, searches, evidence_list, require, *, only=None):
+def v2_index(draft, manifest, contracts, nodes):
+    """Build once per draft. Diagnostics still report each independent error."""
+    fixed = changes(manifest)
+    expected = {row["id"]: row["root"] for row in fixed} if manifest["extension_enabled"] else {}
+    coverage = {(row.get("repo"), row.get("source"), row.get("path")): row
+                for row in draft.get("coverage", []) if isinstance(row, dict)}
+    by_root = {}
+    for identifier, contract in contracts.items():
+        root = contract.get("root")
+        if isinstance(root, dict):
+            key = tuple(root.get(field) for field in ("repo", "source", "path"))
+            if all(isinstance(part, str) for part in key):
+                by_root.setdefault(key, set()).add(identifier)
+    owners = {}
+    for node in nodes.values():
+        for identifier in node.get("contract_ids", []):
+            owners.setdefault(identifier, set()).add(node.get("repo"))
+    return expected, manifest.get("boundary_changes") == fixed, coverage, by_root, owners
+
+
+def validate_v2(draft, manifest, contracts, nodes, graph, searches, evidence_list, require, *, only=None, index=None):
     """Require an explicit, evidence-backed disposition for each changed path."""
-    expected = {row["id"]: row["root"] for row in changes(manifest)} if manifest["extension_enabled"] else {}
-    require(manifest.get("boundary_changes") == changes(manifest), "boundary change index differs from fixed coverage")
+    expected, valid, coverage, by_root, owners = index or v2_index(draft, manifest, contracts, nodes)
+    require(valid, "boundary change index differs from fixed coverage")
     reviews = draft.get("boundary_reviews", [])
     require(isinstance(reviews, list), "boundary_reviews must be an array")
     found, gaps = {}, []
-    coverage = {(row.get("repo"), row.get("source"), row.get("path")): row
-                for row in draft.get("coverage", []) if isinstance(row, dict)}
     for review in reviews:
         require(isinstance(review, dict), "boundary review must be an object")
         identifier = review.get("change_id")
@@ -52,8 +70,9 @@ def validate_v2(draft, manifest, contracts, nodes, graph, searches, evidence_lis
                 and len(child_ids) == len(set(child_ids)), "boundary_contract_ids must be unique")
         keys = evidence_list(review, outcome != "unresolved")
         require(all(key[0] == root["repo"] for key in keys), "boundary evidence must use its own Repo")
-        relevant = {i for i, contract in contracts.items() if contract.get("root") == root
-                    and scope(manifest, contract) in ("identified-repos", "workspace")}
+        local = {i for i in by_root.get((root["repo"], root["source"], root["path"]), ())
+                 if contracts[i].get("root") == root}
+        relevant = {i for i in local if scope(manifest, contracts[i]) in ("identified-repos", "workspace")}
         if outcome == "unresolved":
             require(set(child_ids) <= relevant, "unresolved boundary names unknown workspace contracts")
             gaps.append(identifier + ": " + review["reason"])
@@ -65,14 +84,12 @@ def validate_v2(draft, manifest, contracts, nodes, graph, searches, evidence_lis
                     "boundary evidence must include fixed changed-path evidence")
             if outcome == "contained":
                 require(not relevant and not child_ids, "contained boundary cannot hide workspace contracts")
-                local = {i for i, contract in contracts.items() if contract.get("root") == root}
-                require(all(node["repo"] == root["repo"] for node in nodes.values()
-                            if local.intersection(node.get("contract_ids", []))),
+                require(all(owners.get(i, set()) <= {root["repo"]} for i in local),
                         "contained boundary cannot reach another Repo")
             else:
                 require(relevant and set(child_ids) == relevant, "propagation needs every workspace contract")
         found[identifier] = review
-    required = set(expected) if only is None else set(expected) & set(only)
+    required = set(expected) if only is None else set(only).intersection(expected.keys())
     require(set(found) == required, "every required change needs a boundary review")
     return list(found.values()), gaps
 
@@ -83,6 +100,25 @@ def obligations(manifest, contracts, repo_id):
             (scope(manifest, contract) == "workspace" or
              scope(manifest, contract) == "identified-repos" and
              repo_id in contract.get("candidate_repos", []))}
+
+
+def has_related_match(repo, required, searches, ids):
+    """Check cited incoming hits. Publication additionally replays all complete searches."""
+    name = repo.get("review_source")
+    ref = repo.get("sources", {}).get(name, {}).get("ref")
+    if not ref:
+        return False
+    for identifier in ids:
+        row = searches.get(identifier, {})
+        if (row.get("status") != "complete" or not row.get("matches")
+                or row.get("repo") != repo["id"] or row.get("source") != name
+                or row.get("ref") != ref or row.get("change_id") is not None):
+            continue
+        contract = required.get(row.get("contract_id"))
+        if contract and any(term.get("query") == row.get("query")
+                            for term in contract.get("search_terms", []) if isinstance(term, dict)):
+            return True
+    return False
 
 
 def validate(draft, manifest, contracts, nodes, graph, searches, evidence_list, require, *, only=None):

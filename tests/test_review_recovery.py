@@ -193,7 +193,8 @@ class RecoveryTests(ReviewFixture):
         path.parent.mkdir(exist_ok=True)
         body = "Fixed assessment.\n" + report_receipt.START + "\n- [ ] Q-001\n" + report_receipt.END + "\nFixed evidence.\n"
         path.write_text(body, encoding="utf-8", newline="\n")
-        job = {"report_path": str(path), "inputs": {"project": str(self.repo)}, "report_receipt": report_receipt.create(body)}
+        job = {"report_path": str(path), "inputs": {"project": str(self.repo)},
+               "report_receipt": report_receipt.create(body, review_outcome={"pending_confirmation_count": 1})}
         path.write_text(body.replace("- [ ]", "- [x] reviewed by QA"), encoding="utf-8", newline="\n")
         self.assertTrue(report_receipt.verify(job)["manual_record_changed"])
         path.write_text(body.replace("Fixed assessment", "Changed assessment"), encoding="utf-8", newline="\n")

@@ -1,4 +1,4 @@
-"""Retain unknown contexts; known fatal evidence failures must not be retried."""
+"""Keep incompatible contexts intact. Only verified captures enter draft retry and cleanup."""
 from __future__ import annotations
 
 import json
@@ -84,15 +84,22 @@ class ReportRetryTests(ReviewFixture):
                     else:
                         seed["sources"]["head"]["tree_sha"] = "0" * 40
                 workspace.save(context, manifest)
-                with self.assertRaises(ValueError) as raised:
-                    review_report.publish_report(context, self.save(context, draft), retain_on_validation_error=True)
-                self.assertNotIsInstance(raised.exception, workspace_report.DraftValidationError)
+                draft_path = self.save(context, draft)
                 if failure == "schema":
-                    # An unrecognized context may belong to a different helper;
-                    # preserve it instead of deleting another version's evidence.
+                    # The current helper cannot authorize cleanup for an unknown
+                    # capture format, even with a valid session owner marker.
+                    files = (context / "manifest.json", draft_path)
+                    before = [path.read_bytes() for path in files]
+                    with self.assertRaisesRegex(ValueError, "not a portable workspace context") as raised:
+                        review_report.publish_report(context, draft_path, retain_on_validation_error=True)
+                    self.assertNotIsInstance(raised.exception, workspace_report.DraftValidationError)
                     self.assertTrue(context.is_dir())
+                    self.assertEqual(before, [path.read_bytes() for path in files])
                     self.assertEqual("invalid", json.loads((context / "manifest.json").read_text(encoding="utf-8"))["schema"])
                 else:
+                    with self.assertRaises(ValueError) as raised:
+                        review_report.publish_report(context, draft_path, retain_on_validation_error=True)
+                    self.assertNotIsInstance(raised.exception, workspace_report.DraftValidationError)
                     self.assertFalse(context.exists())
                 self.assertFalse((self.repo / "review-reports").exists())
 

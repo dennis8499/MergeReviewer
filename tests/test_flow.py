@@ -19,6 +19,7 @@ from tests.support import run_git as git, run_python, write_text
 import review_coordinator as coordination
 import review_flow as flow
 import review_runtime
+import review_search
 import review_policy
 
 
@@ -587,9 +588,11 @@ class FlowTests(ReviewFixture):
                 "sha256": "b"*64, "lines": [{"line": i, "text": "shared content " * 20} for i in range(1, 31)]}
         rows = [{"id": "S-0001", "repo": "repo-000", "source": "head", "ref": "a"*40,
                  "query": "contract", "contract_id": None, "status": "complete",
+                 "display_policy": review_search.DISPLAY,
                  "output": "exact match\n", "matches": ["exact match"]},
                 {"id": "S-0002", "repo": "repo-001", "source": "head", "ref": "c"*40,
                  "query": "contract", "contract_id": None, "status": "complete",
+                 "display_policy": review_search.DISPLAY,
                  "output": "", "matches": []}]
         raw = {"complete": True, "next_index": 5, "operations": [
             *[{"id": str(i), "result": copy.deepcopy(read)} for i in range(4)],

@@ -635,7 +635,7 @@ class SessionContractTests(ReviewFixture):
             self.assertTrue(retained["cleanup_pending"])
             cleanup.assert_not_called()
         # Older supported policy versions and a pre-policy manifest remain eligible.
-        for policy_version in ("review-agent/v1", "review-agent/v2", None):
+        for policy_version in ("review-agent/v1", "review-agent/v2", "review-agent/v3", None):
             legacy = json.loads(original)
             if policy_version is None:
                 for key in review_policy.INPUT_FIELDS:

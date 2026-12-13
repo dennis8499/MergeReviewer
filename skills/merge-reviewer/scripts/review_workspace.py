@@ -7,6 +7,7 @@ with search/read and records the resulting impact graph in its review draft.
 from __future__ import annotations
 
 import argparse
+import base64
 import copy
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
@@ -30,11 +31,13 @@ import review_runtime
 import merge_parent_coverage
 import contract_boundary
 import review_policy
+import review_search
 
 CONTEXT = "merge-reviewer-workspace-context/v3"
 RESULT = "merge-reviewer-workspace-result/v3"
 SNAPSHOT_POLICY = "frozen-start/v1"
 COVERAGE_POLICY = "ancestor-noop/v1"
+SPAN_FLAGS = ("--no-color", "--unified=0", "--inter-hunk-context=0")
 
 
 def require(condition, message):
@@ -221,6 +224,8 @@ class FixedSourceCache:
         self.api = api
         self._content = {}
         self._patches = {}
+        self.comparisons = {}
+        self.spans = {}
         self.index = index if index is not None else FixedSourceIndex()
 
     def _source_key(self, repo, name, path):
@@ -237,17 +242,21 @@ class FixedSourceCache:
         return (str(self.context), repo["id"], str(Path(repo["path"]).resolve()),
                 name, source["ref"], source["tree_sha"], storage, repo.get("snapshot"), inherited_objects, path), source
 
-    def read(self, repo: dict, source_name: str, path: str) -> bytes:
+    def _blob_key(self, repo, source_name, path):
         key, source = self._source_key(repo, source_name, path)
         matches = self.index.entries(source, path)
         require(len(matches) == 1 and matches[0]["kind"] == "blob", "path is not a fixed blob")
         entry = matches[0]
-        if repo.get("snapshot") is not None:
-            source_environment(self.context, repo, source, self.api)
         # Manifest values may be malformed JSON arrays/objects. Keep them in
         # the identity without bypassing the original content/tree validation.
         key = json.dumps(("read", key, entry["blob_sha"], entry.get("mode"), entry["kind"]),
                          ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        return key, source, entry
+
+    def read(self, repo: dict, source_name: str, path: str) -> bytes:
+        key, source, _ = self._blob_key(repo, source_name, path)
+        if repo.get("snapshot") is not None:
+            source_environment(self.context, repo, source, self.api)
         if key not in self._content:
             if repo.get("snapshot") is not None:
                 try:
@@ -269,11 +278,7 @@ class FixedSourceCache:
             path = request.get("path")
             if repo.get("snapshot") is None or not isinstance(path, str) or "\n" in path or "\r" in path:
                 continue
-            key, source = self._source_key(repo, name, path)
-            matches = self.index.entries(source, path)
-            require(len(matches) == 1 and matches[0]["kind"] == "blob", "path is not a fixed blob")
-            entry = matches[0]
-            key = json.dumps(("read", key, entry["blob_sha"], entry.get("mode"), entry["kind"]), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            key, source, entry = self._blob_key(repo, name, path)
             if key in self._content:
                 continue
             environment = source_environment(self.context, repo, source, self.api)
@@ -293,6 +298,55 @@ class FixedSourceCache:
             if on_progress:
                 on_progress()
 
+    def patch_contents(self, repo, requests):
+        """Use an exact cached alias or batch the missing sides of this patch range."""
+        result, pending = {}, []
+        for pair, names in requests.items():
+            oid, path = pair
+            if not names:
+                # Only the patch-specific parent inventory can resolve a private blob.
+                safe_path(self.context, path)
+                pending.append((pair, None, oid))
+                continue
+            if "\r" in path or "\n" in path:
+                result[pair] = self.read(repo, names[0], path)
+                continue
+            missing = None
+            for name in names:
+                key, source, entry = self._blob_key(repo, name, path)
+                require(entry["blob_sha"] == oid, "patch blob identity differs")
+                source_environment(self.context, repo, source, self.api)
+                if key in self._content:
+                    result[pair] = self._content[key]
+                    break
+                if missing is None:
+                    missing = (pair, key, source["ref"] + ":" + path)
+            else:
+                pending.append(missing)
+        if pending:
+            directory = evidence_repository(self.context, repo)
+            env = source_environment(self.context, repo, repo["sources"][repo["review_source"]], self.api)
+            for start in range(0, len(pending), 256):
+                batch = pending[start:start + 256]
+                bodies = review_runtime.batch_blobs(
+                    lambda data: self.api.run_git(directory, ["cat-file", "--batch"], input_bytes=data, binary=True, env=env),
+                    [(expression, pair[0]) for pair, _, expression in batch], repo["snapshot"]["object_format"])
+                for pair, key, expression in batch:
+                    result[pair] = bodies[expression]
+                    if key is not None:
+                        self._content[key] = bodies[expression]
+        return result
+
+    def blob_patch(self, repo, name, old, new):
+        key = (repo["id"], name, old, new)
+        require(all(re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", oid) for oid in (old, new)),
+                "invalid rename blob IDs")
+        if key not in self._patches:
+            self._patches[key] = str(self.api.run_git(
+                evidence_repository(self.context, repo), ["diff", *self.api.DIFF_FLAGS, *SPAN_FLAGS, old, new, "--"],
+                env=source_environment(self.context, repo, repo["sources"][name], self.api)))
+        return self._patches[key]
+
     def changed_patch(self, repo: dict, comparison_source_name: str, baseline: str, path: str) -> str:
         key, source = self._source_key(repo, comparison_source_name, path)
         entries = tuple((entry["blob_sha"], entry.get("mode"), entry["kind"])
@@ -301,13 +355,14 @@ class FixedSourceCache:
                          ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         if key not in self._patches:
             self._patches[key] = str(self.api.run_git(
-                evidence_repository(self.context, repo), ["diff", *self.api.DIFF_FLAGS, "--no-renames", "--unified=0",
-                                    baseline, source["ref"], "--", path],
+                evidence_repository(self.context, repo), ["diff", *self.api.DIFF_FLAGS, "--no-renames", *SPAN_FLAGS,
+                                    baseline, source["ref"], "--", ":(literal)" + path],
                 env=source_environment(self.context, repo, source, self.api)))
         return self._patches[key]
 
 
-SEARCH_FLAGS = ("grep", "-n", "-I", "--no-textconv", "-F", "-e")
+SEARCH_FLAGS = ("grep", "-n", "-z", "-I", "--no-textconv", "--no-column", "--no-color", "-F")
+LEGACY_SEARCH_FLAGS = ("grep", "-n", "-I", "--no-textconv", "-F")
 
 
 class FixedSearchCache:
@@ -317,21 +372,14 @@ class FixedSearchCache:
     contexts and unsuccessful commands are always executed again.
     """
 
-    def __init__(self, context: Path, api, *, persistent=False):
+    def __init__(self, context: Path, api, *, persistent=False, legacy=False):
         self.context = Path(context).resolve()
         self.api = api
         self._results = {}
         self.persistent = persistent
-        self._quote_paths = {}
-
-    def _quote_path(self, repo, environment):
-        inherited = tuple(sorted((key, value) for key, value in os.environ.items() if key.startswith("GIT_")))
-        key = (str(repo), inherited, tuple(sorted(environment.items())))
-        if key not in self._quote_paths:
-            code, output, _ = self.api.run_git_capture(repo,
-                ["config", "--bool", "--get", "core.quotePath"], env=environment)
-            self._quote_paths[key] = not (code == 0 and output.strip().lower() == "false")
-        return self._quote_paths[key]
+        self.legacy = legacy
+        self.terms = {}
+        self.decoded = {}
 
     @staticmethod
     def _ordinary_path(path):
@@ -356,14 +404,16 @@ class FixedSearchCache:
                 result.append("\\" + format(value, "03o"))
             else:
                 result.append(chr(value))
-        return '"' + "".join(result) + '"'
+        return '"' + "".join(result).encode("latin-1").decode("utf-8") + '"'
 
     def _save(self, key, result):
         if not self.persistent:
             return
         import review_coordinator
         cache_path = safe_path(self.context, "search-cache/" + hashlib.sha256(key.encode("utf-8")).hexdigest() + ".json")
-        payload = {"key": key, "result": result}
+        code, text, error = result
+        raw = base64.b64encode(text.encode("utf-8", "surrogateescape")).decode("ascii")
+        payload = {"key": key, "result": [code, raw, error]}
         try:
             cache_path.parent.mkdir(exist_ok=True)
             review_coordinator.atomic(cache_path, {"payload": payload,
@@ -378,18 +428,18 @@ class FixedSearchCache:
         inherited = {key: value for key, value in os.environ.items() if key.startswith("GIT_")}
         environment_identity = hashlib.sha256(json.dumps((inherited, environment), ensure_ascii=False,
                                                         sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
-        quote_path = self._quote_path(git_repo, environment)
+        version = "legacy" if self.legacy else review_policy.SEARCH_FORMAT
         key = json.dumps((str(self.context), repo["id"], str(Path(repo["path"]).resolve()),
                           str(git_repo), source_name, source["ref"], source["tree_sha"],
-                          source.get("objects"), repo.get("snapshot"), environment_identity, quote_path,
-                          SEARCH_FLAGS, query), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                          source.get("objects"), repo.get("snapshot"), environment_identity, version,
+                          LEGACY_SEARCH_FLAGS if self.legacy else SEARCH_FLAGS, query), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         snapshot = repo.get("snapshot")
         frozen = isinstance(snapshot, dict) and snapshot.get("policy") == SNAPSHOT_POLICY
-        return key, source, environment, git_repo, frozen, quote_path
+        return key, source, environment, git_repo, frozen
 
     def prefetch(self, manifest, requests, *, on_progress=None):
         """Batch safe literal patterns; preserve the original Git output per query."""
-        if type(self).run is not FixedSearchCache.run:
+        if self.legacy or type(self).run is not FixedSearchCache.run:
             return  # An overridden runner need not consume this cache.
         groups = {}
         for request in requests:
@@ -401,9 +451,9 @@ class FixedSearchCache:
                 if (not isinstance(query, str) or not query or
                         any(ord(char) < 32 or ord(char) == 127 for char in query)):
                     continue
-                key, source, environment, git_repo, frozen, quote_path = self._identity(repo, name, query)
-                # Recreate Git's default C-style path rendering from NUL records;
-                # control and unusual punctuation paths continue through Git one by one.
+                key, source, environment, git_repo, frozen = self._identity(repo, name, query)
+                self.terms.setdefault((repo["id"], name), set()).add(query)
+                # Keep the existing individual-command fallback for unusual paths.
                 if not frozen or any(not self._ordinary_path(item["path"])
                                      for item in source["files"]):
                     continue
@@ -412,7 +462,7 @@ class FixedSearchCache:
                     continue
                 group_key = (repo["id"], name, source["ref"])
                 group = groups.setdefault(group_key, {"repo": git_repo, "source": source,
-                                                       "env": environment, "quote_path": quote_path, "queries": {}})
+                                                       "env": environment, "queries": {}})
                 group["queries"][query] = key
             except (ValueError, KeyError, TypeError, OSError, self.api.ReviewContextError):
                 continue
@@ -432,37 +482,29 @@ class FixedSearchCache:
                         pending.pop(0)
                     continue
                 patterns = [part for query, _ in chunk for part in ("-e", query)]
-                code, output, error = self.api.run_git_capture(group["repo"],
-                    ["grep", "-n", "-z", "-I", "--no-textconv", "-F", *patterns,
-                     group["source"]["ref"], "--"], env=group["env"])
+                ref = group["source"]["ref"]
+                code, output, error = self.api.run_git_capture(
+                    group["repo"], [*SEARCH_FLAGS, *patterns, ref, "--"], env=group["env"], lossless=True)
                 if on_progress:
                     on_progress()
-                if code not in (0, 1) or error or "\x1b" in output:
+                if code not in (0, 1) or error:
                     continue
                 matches = {query: [] for query, _ in chunk}
-                valid = not output or output.endswith("\n")
-                for row in output.split("\n")[:-1]:
-                    parts = row.split("\0", 2)
-                    if len(parts) != 3 or not parts[1].isdigit():
-                        valid = False
-                        break
-                    ref, separator, filename = parts[0].partition(":")
-                    if not separator:
-                        valid = False
-                        break
-                    quoted = self._quoted_path(filename, group["quote_path"])
-                    original = f"{ref}:{quoted}:{parts[1]}:{parts[2]}\n"
-                    for query, _ in chunk:
-                        if query in parts[2]:
-                            matches[query].append(original)
-                if valid:
-                    for query, key in chunk:
-                        text = "".join(matches[query])
-                        self._results[key] = (0 if text else 1, text, "")
-                        self._save(key, self._results[key])
+                terms = [(query.encode("utf-8"), matches[query]) for query, _ in chunk]
+                try:
+                    for _, _, body, row in review_search.native_rows(output, ref, code):
+                        for token, rows in terms:
+                            if token in body:
+                                rows.append(row)
+                except ValueError:
+                    continue  # Retry individually, never cache partially parsed records.
+                for query, key in chunk:
+                    text = b"".join(matches[query]).decode("utf-8", "surrogateescape")
+                    self._results[key] = (0 if text else 1, text, "")
+                    self._save(key, self._results[key])
 
     def run(self, repo: dict, source_name: str, query: str) -> tuple[int, str, str]:
-        key, source, environment, git_repo, frozen, _quote_path = self._identity(repo, source_name, query)
+        key, source, environment, git_repo, frozen = self._identity(repo, source_name, query)
         cache_path = (safe_path(self.context, "search-cache/" + hashlib.sha256(key.encode("utf-8")).hexdigest() + ".json")
                       if self.persistent and frozen else None)
         if frozen and self.persistent and key not in self._results and cache_path.is_file():
@@ -474,12 +516,14 @@ class FixedSearchCache:
                         and payload["key"] == key and isinstance(cached_result, list) and len(cached_result) == 3
                         and type(cached_result[0]) is int and cached_result[0] in (0, 1)
                         and all(isinstance(value, str) for value in cached_result[1:]), "invalid persistent search cache")
-                self._results[key] = tuple(cached_result)
+                body = base64.b64decode(cached_result[1], validate=True).decode("utf-8", "surrogateescape")
+                self._results[key] = (cached_result[0], body, cached_result[2])
             except (OSError, ValueError, KeyError, TypeError):
                 pass  # Disposable transport cache; final publication always replays Git.
         if not frozen or key not in self._results:
+            flags = LEGACY_SEARCH_FLAGS if self.legacy else SEARCH_FLAGS
             result = self.api.run_git_capture(
-                git_repo, [*SEARCH_FLAGS, query, source["ref"], "--"], env=environment)
+                git_repo, [*flags, "-e", query, source["ref"], "--"], env=environment, lossless=not self.legacy)
             if not frozen or result[0] not in (0, 1):
                 return result
             self._results[key] = result
@@ -600,6 +644,29 @@ def seal_snapshot(context: Path, repo: dict, api, *, tree_cache=None, extra_comm
                               extra_commit_objects=extra_commit_objects)
 
 
+def parent_patch_index(repo):
+    """Only new owned snapshots can supply supplemental parent-patch objects."""
+    if "parent_patch_blobs" not in repo:
+        return {}
+    index = repo["parent_patch_blobs"]
+    require(repo.get("snapshot") and index == merge_parent_coverage.patch_blobs(repo),
+            "frozen parent patch inventory differs")
+    return index
+
+
+def verify_parent_blobs(context, repo, api):
+    index = parent_patch_index(repo)
+    if not index:
+        return
+    directory = evidence_repository(context, repo)
+    env = source_environment(context, repo, repo["sources"]["head"], api)
+    objects = sorted({oid for rows in index.values() for _, _, oid, _ in rows})
+    for start in range(0, len(objects), 256):
+        review_runtime.batch_blobs(
+            lambda data: api.run_git(directory, ["cat-file", "--batch"], input_bytes=data, binary=True, env=env),
+            [(oid, oid) for oid in objects[start:start + 256]], repo["snapshot"]["object_format"])
+
+
 def _seal_snapshot(context: Path, repo: dict, api, *, tree_cache=None, extra_commit_objects=()):
     """Pack complete captured trees, without copying unrelated commit history."""
     source_repo = Path(repo["path"])
@@ -621,6 +688,16 @@ def _seal_snapshot(context: Path, repo: dict, api, *, tree_cache=None, extra_com
         object_ids.update((source["ref"], source["tree_sha"]))
         _, objects = cache.inventory(repo, source["tree_sha"], environment)
         object_ids.update(objects)
+    # A merge can introduce text that neither parent nor the final head contains.
+    # Keep only the missing patch blobs, never the whole intermediate history.
+    patch_blobs = merge_parent_coverage.patch_blobs(repo)
+    if patch_blobs:
+        repo["parent_patch_blobs"] = patch_blobs
+        for rows in patch_blobs.values():
+            for _, _, oid, _ in rows:
+                require(isinstance(oid, str) and re.fullmatch("[a-f0-9]{%d}" % (40 if object_format == "sha1" else 64), oid),
+                        "invalid parent patch blob")
+                object_ids.add(oid)
     extra = list(extra_commit_objects)
     if extra:
         bodies = api.run_git(source_repo, ["cat-file", "--batch"], binary=True,
@@ -650,6 +727,7 @@ def _seal_snapshot(context: Path, repo: dict, api, *, tree_cache=None, extra_com
                               env=source_environment(context, repo, next(iter(repo["sources"].values())), api)))
     require(len(checked.splitlines()) == len(object_ids) and all(len(line.split()) == 3 for line in checked.splitlines()),
             "frozen snapshot object closure is incomplete")
+    verify_parent_blobs(context, repo, api)
     if extra:
         bodies = api.run_git(destination, ["cat-file", "--batch"], binary=True,
                              input_bytes=("\n".join(extra) + "\n").encode("ascii"),
@@ -1094,6 +1172,24 @@ def contract_rows(manifest):
     return {c["id"]: c for c in values}
 
 
+def contract_comparison_reads(manifest, contract, cache):
+    """Prefetch both sides needed for decoded contract coordinates in one cat-file."""
+    if (not review_policy.requires_verified_evidence(manifest) or not isinstance(contract, dict)
+            or contract.get("parent_ids") or not manifest.get("extension_enabled")):
+        return []
+    root = contract.get("root")
+    if not isinstance(root, dict) or root not in manifest["required_coverage"]:
+        return []
+    repo = repository(manifest, root["repo"])
+    before = "head" if root["source"] == "merge-preview" else "merge-base"
+    requests = []
+    for name in (before, root["source"]):
+        entries = cache.index.entries(repo["sources"][name], root["path"])
+        if len(entries) == 1 and entries[0]["kind"] == "blob":
+            requests.append({**root, "source": name})
+    return requests
+
+
 def validate_contract(context, manifest, item, api, *, cache=None, new_registration=False):
     """Anchor reviewer-selected contracts before searching their names or aliases."""
     require(manifest.get("schema") == CONTEXT, "contract registration needs context v3")
@@ -1139,6 +1235,12 @@ def validate_contract(context, manifest, item, api, *, cache=None, new_registrat
                 "identified candidate_repos must exclude the contract's evidence Repo")
     source, path = evidence.get("source"), evidence.get("path")
     require(source in repo["sources"] and evidence.get("ref") == repo["sources"][source]["ref"], "contract source identity differs")
+    if review_policy.requires_verified_evidence(manifest):
+        cache = cache or FixedSourceCache(context, api)
+        try:
+            cache.prefetch(manifest, contract_comparison_reads(manifest, item, cache))
+        except (ValueError, KeyError, TypeError, OSError, api.ReviewContextError):
+            pass  # The ordinary reads below recheck each object and report the precise error.
     raw = cache.read(repo, source, path) if cache is not None else fixed_bytes(context, repo, source, path, api)
     import review_content
     lines, encoding, lossy = review_content.decode_source(raw, path)
@@ -1154,22 +1256,25 @@ def validate_contract(context, manifest, item, api, *, cache=None, new_registrat
         key = location(root)
         require(evidence["repo"] == root["repo"] and path == root["path"] and
                 source in contract_anchor_sources(repo, key), "initial contract anchor must cover its changed root")
-        comparison = repo["sources"][root["source"]]
-        baseline = repo["sources"]["head"]["ref"] if root["source"] == "merge-preview" else repo["diff_base"]
-        patch = (cache.changed_patch(repo, root["source"], baseline, path) if cache is not None else
-                 str(api.run_git(evidence_repository(context, repo), ["diff", *api.DIFF_FLAGS, "--no-renames", "--unified=0",
-                             baseline, comparison["ref"], "--", path],
-                             env=source_environment(context, repo, comparison, api))))
-        hunks = re.findall(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", patch, re.MULTILINE)
+        from review_finding import change_spans, git_spans
+        changes = cache or FixedSourceCache(context, api)
+        before = "head" if root["source"] == "merge-preview" else "merge-base"
+        if review_policy.requires_verified_evidence(manifest):
+            hunks = change_spans(changes, repo, before, root["source"], path, path)
+            require(hunks is not None, "cannot align changed lines to a lossless frozen source")
+        else:
+            # Historical registrations were checked in Git's LF coordinates.
+            baseline = repo["sources"]["head"]["ref"] if before == "head" else repo["diff_base"]
+            hunks = git_spans(changes.changed_patch(repo, root["source"], baseline, path))
         if source != root["source"]:
-            removed = [(int(h[0]), int(h[1] or "1")) for h in hunks]
+            removed = [h[:2] for h in hunks]
             require(any(count > 0 and item["symbol"] in "\n".join(
                         lines[max(start, first) - 1:min(end, first + count - 1)])
                         for first, count in removed if first <= end and start <= first + count - 1),
                     "comparison-left contract symbol must occur in removed lines")
         if hunks:
             side = 2 if source == root["source"] else 0
-            intervals = [(int(h[side]), int(h[side + 1] or "1")) for h in hunks]
+            intervals = [h[side:side + 2] for h in hunks]
             require(any(count > 0 and first <= end and start <= first + count - 1 for first, count in intervals),
                     "initial contract anchor must overlap the actual changed lines")
     terms = item.get("search_terms")
@@ -1202,6 +1307,7 @@ def validate_contract(context, manifest, item, api, *, cache=None, new_registrat
 
 
 def register_contract(context, manifest, item, api, *, cache=None):
+    review_policy.require_supported_evidence(manifest)
     value = validate_contract(context, manifest, item, api, cache=cache, new_registration=True)
     manifest["changed_contracts"].append(value)
     save(context, manifest)
@@ -1209,6 +1315,7 @@ def register_contract(context, manifest, item, api, *, cache=None):
 
 
 def batch_register_contract(context, manifest, requests, api):
+    review_policy.require_supported_evidence(manifest)
     require(isinstance(requests, list), "batch requests must be an array")
     values = []
     for item in requests:
@@ -1256,6 +1363,7 @@ def search_repositories(manifest, query, repo_ids=None, source_name=None, contra
 
 def search(context: Path, manifest: dict, query: str, repo_ids: list[str] | None, api, source_name=None,
            contract_id=None, *, cache=None, change_id=None) -> dict:
+    review_policy.require_supported_evidence(manifest)
     selected = search_repositories(manifest, query, repo_ids, source_name, contract_id, change_id)
     results = []
     for repo_id in selected:
@@ -1270,32 +1378,23 @@ def search(context: Path, manifest: dict, query: str, repo_ids: list[str] | None
                   "sensitive_values_redacted": False, "lossy": False}
         if change_id is not None:
             record["change_id"] = change_id
+        public = {}
         try:
             source = repo["sources"][name]
             if cache is None:
-                env = source_environment(context, repo, source, api)
-                code, output, error = api.run_git_capture(evidence_repository(context, repo),
-                    [*SEARCH_FLAGS, query, source["ref"], "--"], env=env)
-            else:
-                code, output, error = cache.run(repo, name, query)
-            require(code in (0, 1), "fixed-source search failed: " + error)
-            record["ref"] = source["ref"]
-            record["output"] = output
-            # Keep exact raw output as well: Git quoting may escape unusual paths.
-            record["matches"] = output.splitlines()
+                cache = FixedSearchCache(context, api, legacy=not review_policy.requires_verified_evidence(manifest))
+            original, public = review_search.evaluate(cache, manifest, repo, name, query)
+            record.update(original, ref=source["ref"], lossy=public["lossy"],
+                          sensitive_values_redacted=public["sensitive_values_redacted"])
+            # Preserve the public/ledger equality of ordinary searches. Never
+            # mark a raw ledger as display-safe if it contains withheld text.
+            if original["output"] == public["output"] and original["matches"] == public["matches"]:
+                record["display_policy"] = public["display_policy"]
+            if record["lossy"] or public.get("incomplete"):
+                record.update(status="unresolved", reason="Some fixed text or native matches could not be verified.")
         except (KeyError, ValueError, api.ReviewContextError) as exc:
             record.update(status="unresolved", reason=str(exc))
-        import review_content
-        visible = {**record}
-        if isinstance(record.get("output"), str):
-            ending = "\n" if record["output"].endswith("\n") else ""
-            lines, redacted = review_content.redact_lines(record["output"].splitlines(), "")
-            visible["output"] = "\n".join(lines) + ending
-            visible["matches"] = visible["output"].splitlines()
-            visible["sensitive_values_redacted"] = redacted
-            visible["lossy"] = "\ufffd" in record["output"]
-            record["sensitive_values_redacted"] = redacted
-            record["lossy"] = visible["lossy"]
+        visible = {**record, **public}
         manifest["searches"].append(record)
         results.append(visible)
     save(context, manifest)
@@ -1347,8 +1446,7 @@ def read(context: Path, manifest: dict, repo_id: str, path: str, api, source_nam
     if hunk is not None:
         from review_hunks import CONTEXT_LINES
 
-        git_lines = content.count(b"\n") + int(bool(content) and not content.endswith(b"\n"))
-        if lossy or encoding == "utf-16" or git_lines != len(lines):
+        if lossy or not review_content.git_aligned(content, encoding, lines):
             result["hunk_fallback"] = "source-line-numbering"
         elif hunk_end > len(lines):
             result["hunk_fallback"] = "hunk-outside-source"
@@ -1416,9 +1514,10 @@ def batch_read(context: Path, manifest: dict, requests: list[dict], api) -> dict
 
 
 def batch_search(context: Path, manifest: dict, requests: list[dict], api) -> dict:
+    review_policy.require_supported_evidence(manifest)
     require(isinstance(requests, list), "batch requests must be an array")
     results = []
-    cache = FixedSearchCache(context, api)
+    cache = FixedSearchCache(context, api, legacy=not review_policy.requires_verified_evidence(manifest))
     candidates = []
     for request in requests:
         try:
@@ -1451,10 +1550,12 @@ def batch_search(context: Path, manifest: dict, requests: list[dict], api) -> di
 
 def ordered_step(context, manifest, operations, api, *, on_progress=None, commit=None):
     """Allowlisted composition of existing handlers, with idempotent checkpoints."""
+    review_policy.require_supported_evidence(manifest)
     if not isinstance(operations, list) or not operations:
         return {"operations": [], "complete": False, "next_index": 0,
                 "error": "operations must be a nonempty array"}
-    content, searches = FixedSourceCache(context, api), FixedSearchCache(context, api, persistent=True)
+    content = FixedSourceCache(context, api)
+    searches = FixedSearchCache(context, api, persistent=True, legacy=not review_policy.requires_verified_evidence(manifest))
     results = []
     search_requests = []
     checkpoints = manifest.get("operations", {})
@@ -1487,6 +1588,12 @@ def ordered_step(context, manifest, operations, api, *, on_progress=None, commit
     # ordered position, so a later malformed read cannot discard a valid prefix.
     requests = []
     for operation in operations:
+        if (isinstance(operation, dict) and operation.get("op") == "register-contract"
+                and not already_checkpointed(operation)):
+            try:
+                requests.extend(contract_comparison_reads(manifest, operation.get("contract"), content))
+            except (ValueError, KeyError, TypeError, OSError):
+                pass  # Validate the contract at its actual position.
         if (isinstance(operation, dict) and operation.get("op") == "read"
                 and not already_checkpointed(operation)):
             args = {k: v for k, v in operation.items() if k not in ("id", "op")}
@@ -1575,16 +1682,21 @@ def ordered_step(context, manifest, operations, api, *, on_progress=None, commit
                     raw = safe_path(context, args["path"]).read_bytes()
                     lines, encoding, lossy = review_content.decode_source(raw, args["path"])
                     require(lines is not None, "patch is binary; inspect the captured blob metadata")
-                    lines, redacted = review_content.redact_lines(lines, args["path"])
+                    if not review_content.git_aligned(raw, encoding, lines):
+                        # Only LF delimits patch records. Bare CR belongs to the source.
+                        lines = raw.decode("utf-8", "replace").removesuffix("\n").split("\n")
                     first, last = args.get("line_start", 1), args.get("line_end", len(lines))
                     require(type(first) is int and type(last) is int and 1 <= first <= last <= len(lines)
                             or not lines and first == 1 and last == 0, "invalid patch bounds")
-                    result = {"path": args["path"], "total_lines": len(lines), "encoding": encoding,
+                    visible, redacted = review_search.display_patch(
+                        lines, item, content, patch_path=args["path"], first=first, last=last)
+                    result = {"path": args["path"], "display_policy": review_search.DISPLAY,
+                              "total_lines": len(lines), "encoding": encoding,
                               "lossy": lossy, "sensitive_values_redacted": redacted,
-                              "lines": [{"line": i, "text": lines[i-1]} for i in range(first, last+1)]}
+                              "lines": [{"line": i, "text": text} for i, text in enumerate(visible, first)]}
                 elif kind == "view":
                     from review_flow import artifact_view
-                    result = artifact_view(context, **args)
+                    result = {**artifact_view(context, **args), "display_policy": review_search.DISPLAY}
                 elif kind == "author":
                     from review_author_operation import apply
                     result = apply(context, manifest, operation)
@@ -1658,6 +1770,8 @@ def _execute(args, context, api):
     mutation = args.command in ("search", "batch-search", "register-contract", "batch-register-contract")
     with review_runtime.writer(context, args.git_timeout) if mutation else nullcontext():
         manifest = load(context)
+        if mutation:
+            review_policy.require_supported_evidence(manifest)
         if args.line_start is not None or args.line_end is not None:
             require(args.command == "read", "line arguments require read; use JSON fields for batch-read")
             read_bounds(args.line_start, args.line_end)

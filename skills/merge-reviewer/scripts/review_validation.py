@@ -16,7 +16,7 @@ DECLARED_RANGES = {"npm": npm_satisfies, "nuget": nuget_satisfies}
 ASSESSMENT_ORIGINS = ("public", "private", "local", "unknown")
 ASSESSMENT_OUTCOMES = ("affected", "not-affected", "no-relevant-issue")
 UPSTREAM_SOURCE_KINDS = ("release-notes", "migration-guide", "issue", "issue-tracker", "advisory", "versioned-source", "metadata")
-ASSESSMENT_EVIDENCE = ("usage_evidence", "origin_evidence", "version_evidence")
+ASSESSMENT_EVIDENCE = ("usage_evidence", "origin_evidence", "version_evidence", "behavior_evidence")
 REGISTRY_METADATA_PATHS = {
     "npmjs.com": ("/package/",), "registry.npmjs.org": ("/",),
     "pypi.org": ("/project/", "/simple/", "/pypi/"), "pypi.python.org": ("/pypi/", "/simple/"),
@@ -176,7 +176,7 @@ def exact_package_version(ecosystem, version):
     return bool((SEMVER if ecosystem == "npm" else VERSION).fullmatch(version))
 
 
-def dependency_assessment_errors(row, candidate, place, *, online, finding_ids):
+def dependency_assessment_errors(row, candidate, place, *, online, finding_ids, strict=False):
     reviewed = row["status"] == "reviewed"
     if reviewed and candidate["kind"] == "file" and row.get("assessment") is not None:
         yield place + ".assessment", "a reviewed file needs assessments on its package changes"
@@ -233,6 +233,20 @@ def dependency_assessment_errors(row, candidate, place, *, online, finding_ids):
         finding_id = assessment.get("finding_id")
         if outcome == "affected" and (not isinstance(finding_id, str) or finding_id not in finding_ids):
             yield assessment_path + ".finding_id", "affected dependency needs its saved finding"
+        if strict and outcome == "affected":
+            usage = assessment.get("usage_evidence")
+            if not isinstance(usage, list) or not usage:
+                yield assessment_path + ".usage_evidence", "affected dependency needs fixed trigger evidence beyond a search"
+            if not upstream:
+                behavior = assessment.get("behavior_evidence")
+                declarations = row.get("evidence", [])
+                version_refs = assessment.get("version_evidence", [])
+                if not (isinstance(behavior, list) and behavior and all(isinstance(ref, dict)
+                        and line_interval_valid(ref.get("line_start"), ref.get("line_end")) for ref in behavior)
+                        and all(isinstance(items, list) for items in (declarations, version_refs, usage))
+                        and distinct_dependency_context(behavior, [ref for ref in declarations + version_refs + usage
+                                                                   if isinstance(ref, dict)])):
+                    yield assessment_path + ".behavior_evidence", "local affected dependency needs distinct fixed package behavior evidence or pending"
         if finding_id is not None and outcome != "affected":
             yield assessment_path + ".finding_id", "only an affected dependency links a finding"
         independent = assessment.get("version_independent", False)
@@ -284,7 +298,7 @@ def distinct_dependency_context(items, declarations):
     return False
 
 
-def dependency_assessment_evidence_errors(row, place, *, evidence, searches, involved, candidate, selected, review_sources):
+def dependency_assessment_evidence_errors(row, place, *, evidence, searches, involved, candidate, selected, review_sources, strict=False):
     """Check assessment references using the caller's frozen-evidence reader."""
     declarations = row.get("evidence", [])
     declarations = [item for item in declarations if isinstance(item, dict) and item.get("repo") == selected
@@ -323,7 +337,7 @@ def dependency_assessment_evidence_errors(row, place, *, evidence, searches, inv
                 record = searches.get(identifier) if isinstance(identifier, str) else None
                 if not (record and record.get("status") == "complete" and record.get("repo") in involved):
                     yield f"{path}.search_ids[{index}]", "dependency usage search needs a completed fixed search in an involved Repo"
-                elif record.get("source") in review_sources.get(record["repo"], ()):
+                elif (not strict or assessment.get("outcome") != "affected") and record.get("source") in review_sources.get(record["repo"], ()):
                     final_usage = True
         if reviewed and not final_usage:
             yield path + ".usage_evidence", "dependency usage needs fixed review evidence beyond the package declaration"
@@ -410,7 +424,8 @@ def dependency_review_status(draft, manifest):
                 errors.append((place + "." + field, "dependency version must match the fixed evidence or be confirmed"))
         if structured and status in ("reviewed", "pending"):
             errors.extend(dependency_assessment_errors(row, candidate, place,
-                          online=manifest.get("dependency_no_fetch") is False, finding_ids=finding_ids))
+                          online=manifest.get("dependency_no_fetch") is False, finding_ids=finding_ids,
+                          strict=review_policy.requires_verified_evidence(manifest)))
         if status != "reviewed":
             continue
         method = row.get("method")
@@ -593,6 +608,19 @@ def line_interval_valid(first, last, count=None):
 
 def evidence_within_involved_repos(keys, involved):
     return all(key[0] in involved for key in keys)
+
+
+def reproduction_errors(finding, manifest):
+    if not review_policy.requires_verified_evidence(manifest):
+        return
+    value = finding.get("reproduction")
+    if finding.get("scenario_source") != "reproduced":
+        if value is not None:
+            yield "reproduction", "only reproduced findings can claim execution"
+        return
+    for field in ("steps", "environment", "observed"):
+        if not isinstance(value, dict) or not text_present(value.get(field)) or value[field].strip() == "未提供":
+            yield "reproduction." + field, "reproduced finding needs reproduction." + field
 
 
 def finding_evidence_errors(keys, reviewed_anchors, involved):

@@ -51,7 +51,7 @@ def author_update_schema():
         "search_ids": texts, **{key: evidence for key in ASSESSMENT_EVIDENCE},
         "sources": {"type": "array", "items": {"type": "object", "required": ["url", "kind", "scope"],
                     "properties": {"url": text, "kind": {"enum": list(UPSTREAM_SOURCE_KINDS)}, "scope": text}}},
-    }, "description": "Required for reviewed packages under review-agent/v3. Pending candidates may save partial evidence."}
+    }, "description": "Required for reviewed packages under review-agent/v3 and v4. In v4, affected packages require usage evidence and local conclusions also need distinct behavior_evidence. Pending candidates may save partial evidence."}
     properties = {
         "coverage": {"change_id": text, "status": {"enum": ["reviewed", "metadata-only", "not-reviewed"]},
                      "reason": text, "evidence": evidence, "impact_ids": texts},
@@ -68,6 +68,10 @@ def author_update_schema():
                        "operation_scenario", "technical_trigger", "technical_explanation", "impact_scope",
                        "evidence_summary", "engineering_fix", "recommendation")},
                      "priority": {"enum": list(PRIORITIES)}, "owner": {"enum": sorted(OWNERS)},
+                     "reproduction": {"type": ["object", "null"], "required": ["steps", "environment", "observed"],
+                                      "properties": {key: {"type": "string", "minLength": 1}
+                                                     for key in ("steps", "environment", "observed")},
+                                      "description": "Required for reproduced findings under review-agent/v4."},
                      "scenario_source": {"enum": ["code-derived", "reproduced"]}, "evidence": evidence},
         "dependency_reviews": {
             "candidate_id": text, "status": {"enum": ["reviewed", "unchanged", "pending"]},
@@ -102,7 +106,10 @@ def author_update_schema():
                         "related_changes": {"type": "array", "items": {"oneOf": [text, location]}},
                         "dependency_candidate_id": text, "evidence": evidence}}}
     updates["summary"] = text
+    updates["replace_findings"] = {"type": "array", "items": updates["findings"]["items"],
+        "description": "Replace all findings atomically. Explicitly update affected dependency links in the same operation."}
     return {"type": "object", "additionalProperties": False, "properties": updates,
+            "not": {"required": ["findings", "replace_findings"]},
             "note": "Keyed rows merge into existing rows; new rows still require complete semantic validation. Lists replace the saved list. Prefer compact findings (scenario, explanation, fix); expanded fields remain accepted but must agree. Citations use completed read IDs or full fixed-source anchors and actual returned line ranges."}
 
 
@@ -143,7 +150,7 @@ def describe(operation=None):
                 "properties": {name: {"type": "integer", "minimum": 1} for name in ("line_start", "line_end")}}
             fields["hunk"]["note"] = "Pilot seed interval before context padding; cannot accompany explicit read bounds."
         if kind == "author":
-            contract.update(update_fields=sorted(set(author.ROW_KEYS) | author.TEXT_LISTS | {"summary"}),
+            contract.update(update_fields=sorted(author.UPDATE_FIELDS),
                             update_schema=author_update_schema(),
                             checkpoint_fields=["completed_operation_ids", "unread_evidence", "open_questions", "next_action", "paging"],
                             paging_requires="expected_checkpoint_revision from status, or 0 before first checkpoint")

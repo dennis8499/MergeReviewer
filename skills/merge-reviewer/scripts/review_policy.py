@@ -10,8 +10,10 @@ import review_runtime
 LEGACY_VERSION = "review-agent/v1"
 OVERRIDE_VERSION = "review-agent/v2"
 ASSESSMENT_VERSION = "review-agent/v3"
-VERSION = ASSESSMENT_VERSION
-SUPPORTED_VERSIONS = (LEGACY_VERSION, OVERRIDE_VERSION, ASSESSMENT_VERSION)
+EVIDENCE_VERSION = "review-agent/v4"
+VERSION = EVIDENCE_VERSION
+SEARCH_FORMAT = "git-grep-z/v1"
+SUPPORTED_VERSIONS = (LEGACY_VERSION, OVERRIDE_VERSION, ASSESSMENT_VERSION, EVIDENCE_VERSION)
 RULES = Path(__file__).resolve().parent.parent / "references" / "review-rules.md"
 INPUT_FIELDS = ("review_policy", "dependency_candidates", "dependency_no_fetch")
 
@@ -20,12 +22,24 @@ class EvidenceVersionError(ValueError):
     """This session was captured with a different development helper."""
 
 
+class SearchFormatError(EvidenceVersionError):
+    """An active v4 session cannot mix two search ledger formats."""
+
+
 def requires_dependency_assessment(manifest):
     policy = manifest.get("review_policy")
-    return isinstance(policy, dict) and policy.get("version") == ASSESSMENT_VERSION
+    return isinstance(policy, dict) and policy.get("version") in (ASSESSMENT_VERSION, EVIDENCE_VERSION)
+
+
+def requires_verified_evidence(manifest):
+    policy = manifest.get("review_policy")
+    return isinstance(policy, dict) and policy.get("version") == EVIDENCE_VERSION
 
 
 def require_supported_evidence(manifest):
+    if requires_verified_evidence(manifest) and manifest["review_policy"].get("search_format") != SEARCH_FORMAT:
+        raise SearchFormatError("Incompatible v4 search evidence. Resume with the original bound MergeReviewer helper "
+                                "or capture a new request.")
     if "review_evidence_version" in manifest or "patch_receipt" in manifest:
         raise EvidenceVersionError("Resume this request with its original bound MergeReviewer helper or capture a new request")
 
@@ -44,7 +58,8 @@ def _input_digest(manifest):
 def capture(context, manifest):
     rules = RULES.read_bytes()
     artifact = review_runtime.store_view(context, {"rules": rules.decode("utf-8")})
-    manifest["review_policy"] = {"version": VERSION, "sha256": hashlib.sha256(rules).hexdigest(), "artifact": artifact}
+    manifest["review_policy"] = {"version": VERSION, "search_format": SEARCH_FORMAT,
+                                 "sha256": hashlib.sha256(rules).hexdigest(), "artifact": artifact}
     path = _owner_path(context)
     owner = coordination.read_json(path)
     coordination.atomic(path, {**owner, "review_inputs_sha256": _input_digest(manifest)})

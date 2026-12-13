@@ -205,7 +205,38 @@ def load_view(context, identifier):
     raw = path.read_bytes()
     if hashlib.sha256(raw).hexdigest() != identifier:
         raise ValueError("Evidence view checksum mismatch")
-    return json.loads(raw)
+    value = json.loads(raw)
+    # Older checkpoints only masked individual match lines and cannot be
+    # redisplayed safely. Never rewrite a hash-addressed artifact in place.
+    if b'"matches"' in raw or b'.patch"' in raw or b'"file_index"' in raw or b'"view_complete"' in raw:
+        _check_display(value, context)
+    return value
+
+
+def _check_display(value, context):
+    from review_search import DISPLAY
+    if isinstance(value, list):
+        for item in value:
+            _check_display(item, context)
+    elif isinstance(value, dict):
+        # Compact projections may lift query/source out of each search row.
+        search = ("matches" in value and "status" in value
+                  and (value.get("matches") or value.get("output")))
+        patch = (isinstance(value.get("path"), str) and value["path"].endswith(".patch")
+                 and "ref" not in value and "sensitive_values_redacted" in value
+                 and ("lines" in value or "file_index" in value))
+        if (search or patch) and value.get("display_policy") != DISPLAY:
+            raise ValueError("Legacy search or patch display is not safe to replay. Read with a new operation ID.")
+        if ("view_complete" in value and "artifact" in value and "pointer" in value
+                and value.get("display_policy") != DISPLAY and any(k in value for k in ("items", "value", "text"))):
+            # A derived page may have discarded all source fields. Follow its
+            # verified parent before exposing even a single projected string.
+            try:
+                load_view(context, value["artifact"])
+            except (OSError, ValueError, RecursionError) as exc:
+                raise ValueError("Legacy page cannot be verified. Read with a new operation ID.") from exc
+        for item in value.values():
+            _check_display(item, context)
 
 
 def select_searches(value, identifiers):

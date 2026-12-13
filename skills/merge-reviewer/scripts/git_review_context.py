@@ -86,6 +86,7 @@ class RemoteTarget:
 
 
 DIFF_FLAGS = ("--no-ext-diff", "--no-textconv")
+PATCH_FLAGS = ("--binary", "--full-index", "--no-color", "--src-prefix=a/", "--dst-prefix=b/")
 WINDOWS_MAX_PATH = 260
 DEFAULT_GIT_TIMEOUT_SECONDS = 180.0
 GIT_TIMEOUT_SECONDS = contextvars.ContextVar(
@@ -209,6 +210,7 @@ def run_git_capture(
     args: Sequence[str],
     *,
     env: Mapping[str, str] | None = None,
+    lossless: bool = False,
 ) -> tuple[int, str, str]:
     """Run Git without raising so callers can provide a useful diagnostic."""
     command_env = _git_environment(env)
@@ -232,7 +234,7 @@ def run_git_capture(
     _record_git_process(args, time.perf_counter() - started)
     return (
         completed.returncode,
-        completed.stdout.decode("utf-8", errors="replace"),
+        completed.stdout.decode("utf-8", errors="surrogateescape" if lossless else "replace"),
         completed.stderr.decode("utf-8", errors="replace"),
     )
 
@@ -278,7 +280,10 @@ def validate_snapshot_pack_path(repo: Path, context: Path, repo_id: str, *, obje
     for arguments in (query, ["--git-dir", str(snapshot), *query]):
         code, setting, _ = run_git_capture(repo, arguments)
         if code != 0 or setting.strip() != "true":
-            raise ValueError("The Windows Git snapshot path is too long. Use a shorter review runtime or context directory.")
+            length = base_length + (40 if object_format == "sha1" else 64)
+            raise ValueError("The Windows Git snapshot path is too long. Use a shorter review runtime or context directory. "
+                             f"Choose --runtime-root at least {length - WINDOWS_MAX_PATH} characters shorter "
+                             f"({length} including the terminator, limit {WINDOWS_MAX_PATH}).")
 
 
 def normalize_path(value: str | Path) -> Path:
@@ -553,6 +558,8 @@ def remote_target_for_ref(repo: Path, ref: str) -> RemoteTarget | None:
     from a local upstream configuration.  This keeps ``release`` and
     ``origin/release`` as two distinct user choices.
     """
+    if "/" not in ref or ref.startswith("refs/heads/"):
+        return None
     remotes = remote_names(repo)
     if ref.startswith("refs/remotes/"):
         normalized = ref[len("refs/remotes/") :]
@@ -1000,6 +1007,10 @@ def snapshot(repo: Path) -> dict[str, Any]:
     head = str(run_git(repo, ["rev-parse", "--verify", "HEAD"], check=False)).strip()
     branch = str(run_git(repo, ["symbolic-ref", "--quiet", "--short", "HEAD"], check=False)).strip()
     status = str(run_git(repo, ["status", "--porcelain=v1", "--untracked-files=all"], check=False))
+    # Concurrent preflights briefly expose sibling staging/probe files. Only
+    # ignore untracked, exact helper names. Tracked edits and real reports stay.
+    status = re.sub(r"(?m)^\?\? review-reports/(?:\.review-publish-probe-[0-9a-f]{32}|"
+                    r"\.merge-review-[0-9a-f]{32}\.tmp)(?:\r?\n|\Z)", "", status)
     index = git_path(repo, "index")
     index_digest = file_digest(index)
     tracked_index = tracked_index_entries(repo)
@@ -1040,7 +1051,7 @@ def write_context_bundle(
                                 if value and value in active_paths})
                 if not paths:
                     continue
-                parent_patch = run_git(repo, ["diff", *DIFF_FLAGS, "--binary", "--find-renames",
+                parent_patch = run_git(repo, ["diff", *DIFF_FLAGS, *PATCH_FLAGS, "--find-renames",
                                               parent, merge["sha"], "--", *paths], binary=True)
                 filename = f"merge-{merge['sha'][:12]}-parent-{parent_view['position']}.patch"
                 (context_dir / filename).write_bytes(
@@ -1055,7 +1066,7 @@ def write_context_bundle(
                 [
                     "diff",
                     *DIFF_FLAGS,
-                    "--binary",
+                    *PATCH_FLAGS,
                     "--find-renames",
                     "--find-copies",
                     str(integration["head_sha"]),
@@ -1240,7 +1251,7 @@ def _build_manifest(args: argparse.Namespace, *, frozen_refs: Mapping[str, Any] 
             [
                 "diff",
                 *DIFF_FLAGS,
-                "--binary",
+                *PATCH_FLAGS,
                 "--find-renames",
                 "--find-copies",
                 diff_left,

@@ -16,6 +16,36 @@ ROW_KEYS = {"coverage": "change_id", "boundary_reviews": "change_id", "merge_par
 TEXT_LISTS = {"pending_confirmations", "next_steps", "tests_executed", "tests_not_executed", "limitations", "scope_notes"}
 
 
+UPDATE_FIELDS = set(ROW_KEYS) | TEXT_LISTS | {"summary", "replace_findings"}
+
+
+def _validate_replacement(original, candidate, updates):
+    """Prevent implicit retargeting even if another finding reuses an old ID."""
+    from review_workspace import require
+
+    after = {row["id"]: row for row in candidate["findings"]}
+    changed = {row["id"] for row in original["findings"] if after.get(row["id"]) != row}
+    explicit = {row["candidate_id"]: row for row in updates.get("dependency_reviews", [])}
+
+    def links(row):
+        if isinstance(row.get("assessment"), dict):
+            yield "assessment", row["assessment"].get("finding_id")
+        packages = row.get("package_changes")
+        for package in packages if isinstance(packages, list) else ():
+            if isinstance(package, dict) and isinstance(package.get("assessment"), dict):
+                yield "package_changes", package["assessment"].get("finding_id")
+
+    for row in original.get("dependency_reviews", []):
+        for field, ref in links(row):
+            if isinstance(ref, str) and ref in changed:
+                require(field in explicit.get(row["candidate_id"], {}),
+                        f"replacement needs explicit {row['candidate_id']}.{field} for {ref}")
+    for row in candidate.get("dependency_reviews", []):
+        for _, ref in links(row):
+            require(ref is None or isinstance(ref, str) and ref in after,
+                    "replacement leaves a dangling dependency finding_id")
+
+
 def draft_digest(draft):
     # Match the bytes written by the existing atomic JSON writer.
     return hashlib.sha256((json.dumps(draft, separators=(",", ":")) + os.linesep).encode("utf-8")).hexdigest()
@@ -26,10 +56,15 @@ def draft_candidate(draft, updates):
     from review_workspace import require
 
     require(draft.get("schema") == "merge-reviewer-authoring/v1", "author requires a compact draft")
-    require(isinstance(updates, dict) and set(updates) <= set(ROW_KEYS) | TEXT_LISTS | {"summary"}, "unsupported author updates")
+    require(isinstance(updates, dict) and set(updates) <= UPDATE_FIELDS, "unsupported author updates")
     candidate = copy.deepcopy(draft)
     for field, values in updates.items():
-        if field in ROW_KEYS:
+        if field == "replace_findings":
+            require("findings" not in updates, "replace_findings cannot be combined with findings")
+            require(isinstance(values, list) and all(isinstance(row, dict) and row.get("id") == f"F-{i:03}"
+                    for i, row in enumerate(values, 1)), "replace_findings needs complete sequential finding rows")
+            candidate["findings"] = copy.deepcopy(values)
+        elif field in ROW_KEYS:
             key = ROW_KEYS[field]
             require(isinstance(values, list) and all(isinstance(row, dict) and isinstance(row.get(key), str)
                     and row[key] for row in values), field + " needs rows with " + key)
@@ -45,6 +80,8 @@ def draft_candidate(draft, updates):
         else:
             require(isinstance(values, list), field + " must be an array")
             candidate[field] = values
+    if "replace_findings" in updates:
+        _validate_replacement(draft, candidate, updates)
     return candidate
 
 

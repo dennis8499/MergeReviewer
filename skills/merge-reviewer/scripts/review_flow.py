@@ -978,41 +978,47 @@ def check(root, identifier):
 
 def _check_locked(root, identifier):
     import git_review_context as api
+    import review_policy
     token = api.GIT_PROCESS_ACTIVITY.set(api.empty_git_process_activity())
     started = time.perf_counter()
     result = None
     metrics = None
+    incompatible = False
     try:
         result = _check_once(root, identifier)
+    except review_policy.SearchFormatError:
+        incompatible = True
+        raise
     finally:
         activity = api.git_process_activity()
         api.GIT_PROCESS_ACTIVITY.reset(token)
-        try:
-            job = coordination.read_json(job_path(root, identifier))
-            metrics = git_metrics_after(job.get("metrics", {}), "check", activity)
-            metrics["check_diagnostic_seconds"] = (job.get("metrics", {}).get("check_diagnostic_seconds", 0.0)
-                                                    + time.perf_counter() - started)
-            fields = {"metrics": metrics}
-            if result is not None and result[0].get("draft_sha256") and result[0].get("manifest_sha256"):
-                checked = result[0]
-                import workspace_report
-                def safe(value):
-                    if isinstance(value, str):
-                        return workspace_report.redact(value)
-                    if isinstance(value, dict):
-                        return {key: safe(child) for key, child in value.items()}
-                    if isinstance(value, list):
-                        return [safe(child) for child in value]
-                    return value
-                fields.update(last_check_at=now(), remaining_counts=checked.get("remaining_counts", {}),
-                              expected_outcome=checked.get("expected_outcome"),
-                              blocking_gaps=safe(checked.get("blocking_gaps", [])))
-                fields["last_check"] = {"draft_sha256": checked["draft_sha256"],
-                                         "manifest_sha256": checked["manifest_sha256"],
-                                        "diagnostics": safe(checked), "remaining": safe(checked.get("remaining", {}))}
-            update(root, identifier, **fields)
-        except (OSError, ValueError, KeyError):
-            pass
+        if not incompatible:
+            try:
+                job = coordination.read_json(job_path(root, identifier))
+                metrics = git_metrics_after(job.get("metrics", {}), "check", activity)
+                metrics["check_diagnostic_seconds"] = (job.get("metrics", {}).get("check_diagnostic_seconds", 0.0)
+                                                        + time.perf_counter() - started)
+                fields = {"metrics": metrics}
+                if result is not None and result[0].get("draft_sha256") and result[0].get("manifest_sha256"):
+                    checked = result[0]
+                    import workspace_report
+                    def safe(value):
+                        if isinstance(value, str):
+                            return workspace_report.redact(value)
+                        if isinstance(value, dict):
+                            return {key: safe(child) for key, child in value.items()}
+                        if isinstance(value, list):
+                            return [safe(child) for child in value]
+                        return value
+                    fields.update(last_check_at=now(), remaining_counts=checked.get("remaining_counts", {}),
+                                  expected_outcome=checked.get("expected_outcome"),
+                                  blocking_gaps=safe(checked.get("blocking_gaps", [])))
+                    fields["last_check"] = {"draft_sha256": checked["draft_sha256"],
+                                             "manifest_sha256": checked["manifest_sha256"],
+                                            "diagnostics": safe(checked), "remaining": safe(checked.get("remaining", {}))}
+                update(root, identifier, **fields)
+            except (OSError, ValueError, KeyError):
+                pass
     if result is not None and metrics is not None:
         result[0]["metrics"] = metrics
     return result
@@ -1700,6 +1706,9 @@ def step(root, identifier, operations, *, requests_file=None):
                         finish_retry_error = exc
                         raise
                     raise recovery.Unstaged(coordination.safe_error(exc)) from exc
+                # A locked manifest with a prepared journal must keep its retry path.
+                manifest = workspace.load(context)
+                review_policy.require_supported_evidence(manifest)
                 if pending_recovery is not None:
                     if pending_recovery["state"] == "author-interrupted":
                         return recovery.blocked(identifier, pending=pending_recovery)
@@ -1721,7 +1730,6 @@ def step(root, identifier, operations, *, requests_file=None):
                 elif (operations is None and requests_file is None
                       and job.get("next_action") == recovery.RETRY_WITH_REQUESTS_FILE):
                     return recovery.retry_with_requests_file(identifier, message=job.get("error"))
-                manifest = workspace.load(context)
                 receipt = verify_step_manifest_receipt(context, manifest, job)
                 if pending_recovery is not None and author_state == "journal-only":
                     receipt = verify_step_packs(context, manifest, job)
@@ -1938,37 +1946,43 @@ def draft_errors(draft):
 
 def finish(root, identifier):
     import git_review_context as api
+    import review_policy
     activity_token = api.GIT_PROCESS_ACTIVITY.set(api.empty_git_process_activity())
     started = time.perf_counter()
     outcome = "failed"
+    incompatible = False
     try:
         result = _finish_once(root, identifier)
         outcome = "published" if result[1] == 0 else result[0].get("phase", "draft-repair")
         return result
+    except review_policy.SearchFormatError:
+        incompatible = True
+        raise
     finally:
         elapsed = time.perf_counter() - started
         activity = api.git_process_activity()
         api.GIT_PROCESS_ACTIVITY.reset(activity_token)
-        try:
-            job = coordination.read_json(job_path(root, identifier))
-            metrics = git_metrics_after(job.get("metrics", {}), "finish", activity)
-            metrics["finish_total_seconds"] = elapsed
-            metrics["finish_attempt_count"] = job.get("metrics", {}).get("finish_attempt_count", 0) + 1
-            attempts = list(job.get("metrics", {}).get("finish_attempts", []))
-            attempts.append({"at": now(), "outcome": outcome, "seconds": elapsed,
-                             "git_command_count": activity.get("command_count", 0),
-                             "fetch_command_count": activity.get("fetch_command_count", 0),
-                             "lock_wait_seconds": job.get("metrics", {}).get("finish_lock_wait_last_seconds", 0.0),
-                             "error_revalidation_seconds": job.get("metrics", {}).get(
-                                 "finish_error_revalidation_seconds", 0.0),
-                             "draft_preparation_seconds": job.get("metrics", {}).get(
-                                 "draft_preparation_seconds", 0.0),
-                             "validation_publish_seconds": job.get("metrics", {}).get(
-                                 "validation_publish_seconds")})
-            metrics["finish_attempts"] = attempts[-100:]
-            update(root, identifier, metrics=metrics)
-        except (OSError, ValueError, KeyError):
-            pass
+        if not incompatible:
+            try:
+                job = coordination.read_json(job_path(root, identifier))
+                metrics = git_metrics_after(job.get("metrics", {}), "finish", activity)
+                metrics["finish_total_seconds"] = elapsed
+                metrics["finish_attempt_count"] = job.get("metrics", {}).get("finish_attempt_count", 0) + 1
+                attempts = list(job.get("metrics", {}).get("finish_attempts", []))
+                attempts.append({"at": now(), "outcome": outcome, "seconds": elapsed,
+                                 "git_command_count": activity.get("command_count", 0),
+                                 "fetch_command_count": activity.get("fetch_command_count", 0),
+                                 "lock_wait_seconds": job.get("metrics", {}).get("finish_lock_wait_last_seconds", 0.0),
+                                 "error_revalidation_seconds": job.get("metrics", {}).get(
+                                     "finish_error_revalidation_seconds", 0.0),
+                                 "draft_preparation_seconds": job.get("metrics", {}).get(
+                                     "draft_preparation_seconds", 0.0),
+                                 "validation_publish_seconds": job.get("metrics", {}).get(
+                                     "validation_publish_seconds")})
+                metrics["finish_attempts"] = attempts[-100:]
+                update(root, identifier, metrics=metrics)
+            except (OSError, ValueError, KeyError):
+                pass
 
 
 def _finish_once(root, identifier):
@@ -2006,6 +2020,8 @@ def _finish_once(root, identifier):
                 review_report.require_manifest_ready(context)
             except review_report.ManifestPublicationBlocked as exc:
                 return blocked_publication(exc, validating=job["state"] == "validating")
+            manifest, manifest_hash = workspace.load(context, with_digest=True)
+            review_policy.require_supported_evidence(manifest)
         metrics = dict(job.get("metrics", {}))
         metrics["finish_lock_wait_seconds"] = metrics.get("finish_lock_wait_seconds", 0.0) + owner_lock.wait_seconds
         metrics["finish_lock_wait_last_seconds"] = owner_lock.wait_seconds
@@ -2094,7 +2110,6 @@ def _finish_once(root, identifier):
             if (root / "jobs" / (identifier + ".cancel")).exists():
                 raise coordination.Cancelled("Review cancelled before publication.")
             progress("draft-preparation", completed=0, total=1)
-            manifest, manifest_hash = workspace.load(context, with_digest=True)
             with workspace_report.validation_progress(progress):
                 receipt = verify_step_manifest_receipt(context, manifest, job)
             if receipt != job.get("evidence_receipt"):
@@ -2290,6 +2305,7 @@ def parser(help_command=None):
 
 
 def main(argv=None):
+    import review_policy
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
@@ -2405,6 +2421,11 @@ def main(argv=None):
             preserve_read_only(result)
         print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
         return code
+    except review_policy.SearchFormatError as exc:
+        print(json.dumps({"error": str(exc), "request_id": args.request_id, "terminal": False,
+                          "recoverable": True, "context_retained": True, "next_action": "use-original-helper"},
+                         ensure_ascii=False), file=sys.stderr)
+        return 3
     except LaunchPreflightError as exc:
         print(json.dumps({**exc.result, "request_id": args.request_id, "terminal": False,
                           "job_created": False}, ensure_ascii=False), file=sys.stderr)

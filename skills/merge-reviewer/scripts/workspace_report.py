@@ -16,18 +16,21 @@ import contract_boundary
 import report_publication
 import review_dependencies
 import review_policy
+import review_finding
+import review_search
+import review_content
 from review_validation import (ASSESSMENT_EVIDENCE, OWNERS, captured_blob, comparison_left_sources, contract_has_impact_anchor,
                                dependency_assessment_evidence_errors, dependency_evidence_matches, dependency_review_status,
                                dependency_usage_sources,
                                fixed_dependency_version, required_dependency_locations,
                                coverage_impact_errors, coverage_reason, completion_preview,
-                               evidence_within_involved_repos, finding_evidence_errors, pending_confirmation_errors,
+                               evidence_within_involved_repos, finding_evidence_errors, pending_confirmation_errors, reproduction_errors,
                                line_interval_valid, repo_disposition_error)
 
 from review_workspace import (CONTEXT, RESULT, FixedSourceCache, FixedSearchCache, ancestor_noop,
                               SNAPSHOT_POLICY, evidence_repository, instructions,
                               repository, required_coverage, require, safe_path, source_environment,
-                              validate_commit_path, validate_contract)
+                              validate_commit_path, validate_contract, verify_parent_blobs)
 
 PRIORITIES = ("P0", "P1", "P2", "P3")
 ENGINEERING_FIELDS = ("operation_scenario", "technical_trigger", "technical_explanation", "impact_scope", "engineering_fix")
@@ -103,8 +106,11 @@ def redact(value):
 
 def safe_excerpt(raw, path, start, end):
     """Classify the full frozen file before displaying its cited line range."""
-    import review_content
-    source_lines, encoding, lossy = review_content.decode_source(raw, path)
+    return _decoded_excerpt(review_content.decode_source(raw, path), path, start, end)
+
+
+def _decoded_excerpt(source, path, start, end):
+    source_lines, encoding, lossy = source
     if source_lines is None:
         return None, "二進位內容不顯示；保留固定來源、行號及內容 SHA-256。"
     if lossy:
@@ -211,7 +217,13 @@ def prefetch_validation_sources(cache, manifest, draft=None, *, on_progress=None
             for item in value:
                 collect(item)
 
+    from review_workspace import contract_comparison_reads
     collect(manifest.get("changed_contracts", []))
+    for contract in manifest.get("changed_contracts", []):
+        try:
+            collect(contract_comparison_reads(manifest, contract, cache))
+        except (ValueError, KeyError, TypeError, OSError):
+            pass  # Normal validation reports malformed registrations in order.
     for repo in manifest.get("repositories", []):
         collect(repo.get("instructions", []))
     if draft is not None:
@@ -357,6 +369,7 @@ def validate_captured_evidence(manifest: dict, context: Path, *, timeout=180.0):
                         "frozen snapshot object closure is incomplete")
                 for index in sorted((git_repo / "objects/pack").glob("*.idx")):
                     api.run_git(git_repo, ["verify-pack", str(index)], env=environment)
+                verify_parent_blobs(context, repo, api)
                 instructions(context, manifest, repo["id"], None, api, cache=source_cache)
             progress.advance("repositories")
         review_policy.verify(context, manifest)
@@ -371,7 +384,7 @@ def validate_captured_evidence(manifest: dict, context: Path, *, timeout=180.0):
             progress.advance("contracts")
         searches = {row["id"]: row for row in manifest["searches"]}
         require(len(searches) == len(manifest["searches"]), "duplicate search IDs")
-        replay = FixedSearchCache(context, api)
+        replay = FixedSearchCache(context, api, legacy=not review_policy.requires_verified_evidence(manifest))
         progress.emit("search-prefetch")
         replay.prefetch(manifest, [row for row in searches.values() if row.get("status") == "complete"],
                         on_progress=lambda: progress.emit("search-prefetch"))
@@ -382,9 +395,7 @@ def validate_captured_evidence(manifest: dict, context: Path, *, timeout=180.0):
             source = repos[row["repo"]]["sources"].get(row.get("source"))
             require(source and row.get("ref") == source["ref"], "search version differs from the selected snapshot")
             validate_search_binding(row, manifest, contracts, enabled)
-            code, output, error = replay.run(repos[row["repo"]], row["source"], row["query"])
-            require(code in (0, 1) and output == row.get("output") and output.splitlines() == row.get("matches"),
-                    "fixed search ledger differs from captured objects: " + error)
+            review_search.verify(replay, manifest, repos[row["repo"]], row)
             progress.advance("searches")
         progress.emit("complete", force=True)
     except (api.ReviewContextError, KeyError, TypeError, AttributeError) as exc:
@@ -470,7 +481,7 @@ def _validate(draft, manifest, context, api):
     verified = set()
     line_counts = {}
 
-    def evidence(e):
+    def evidence(e, *, behavior=False):
         draft_require(isinstance(e, dict) and e.get("repo") in repos, "evidence must name a captured Repo ID")
         repo = repos[e["repo"]]
         name, path = e.get("source"), e.get("path")
@@ -488,9 +499,15 @@ def _validate(draft, manifest, context, api):
         key = location(e)
         raw = source_cache.read(repo, name, path)
         start, end = e.get("line_start"), e.get("line_end")
+        if behavior and review_policy.requires_verified_evidence(manifest):
+            lines, _, lossy = review_content.decode_source(raw, path)
+            draft_require(lines is not None and not lossy and line_interval_valid(start, end, len(lines)),
+                          "behavior_evidence requires losslessly readable frozen lines. "
+                          "Keep the change pending if its behavior cannot be verified.")
+            line_counts[key] = len(lines)
         if start is not None or end is not None:
             if key not in line_counts:
-                line_counts[key] = len(raw.splitlines())
+                line_counts[key] = review_content.line_count(raw, path)
             draft_require(line_interval_valid(start, end, line_counts[key]), "evidence line interval is outside the frozen file")
         return key
 
@@ -503,6 +520,7 @@ def _validate(draft, manifest, context, api):
     if manifest.get("merge_parent_policy") is not None:
         require(manifest["merge_parent_policy"] == merge_parent_coverage.POLICY, "unsupported merge-parent policy")
         selected_repo = repos[selected]
+        verify_parent_blobs(context, selected_repo, api)
         final = selected_repo["sources"].get("merge-preview", selected_repo["sources"]["head"])
         effective = [] if final["tree_sha"] == selected_repo["sources"]["base"]["tree_sha"] else selected_repo["changed_files"]
         views = merge_parent_coverage.required(effective, selected_repo["native"]["merge_commits"],
@@ -599,7 +617,7 @@ def _validate(draft, manifest, context, api):
                 for message in coverage_impact_errors(key, matches, ids, nodes, contracts.values(), needs_contracts=needs_graph):
                     draft_require(False, message)
                 root_nodes.update(ids)
-            reviewed_anchors.update(matches)
+            reviewed_anchors.update(review_finding.anchor_keys(manifest, repos[key[0]], key, matches))
         else:
             draft_require(isinstance(row.get("reason"), str) and row["reason"].strip(), "unreviewed change needs a reason")
             incomplete = True
@@ -620,7 +638,7 @@ def _validate(draft, manifest, context, api):
 
     searches = {s["id"]: s for s in manifest["searches"]}
     require(len(searches) == len(manifest["searches"]), "duplicate search IDs")
-    search_cache = FixedSearchCache(context, api)
+    search_cache = FixedSearchCache(context, api, legacy=not review_policy.requires_verified_evidence(manifest))
     progress.emit("search-prefetch")
     search_cache.prefetch(manifest, [row for row in searches.values() if row.get("status") == "complete"],
                           on_progress=lambda: progress.emit("search-prefetch"))
@@ -631,9 +649,7 @@ def _validate(draft, manifest, context, api):
             require(source and record.get("ref") == source["ref"], "search version differs from the selected snapshot")
             validate_search_binding(record, manifest, contracts, enabled)
             repo = repos[record["repo"]]
-            code, output, error = search_cache.run(repo, record["source"], record["query"])
-            require(code in (0, 1) and output == record.get("output") and output.splitlines() == record.get("matches"),
-                    "fixed search ledger differs from captured objects: " + error)
+            review_search.verify(search_cache, manifest, repo, record)
             progress.advance("searches")
     boundary_reviews, boundary_gaps = contract_boundary.validate(
         draft, manifest, contracts, nodes, graph, searches, evidence_list, draft_require)
@@ -676,7 +692,8 @@ def _validate(draft, manifest, context, api):
                         draft_require(len({s["query"] for s in bound}) >= 2,
                                 "exclusion needs alternate names or contract terms; one negative search is insufficient")
             if state == "related":
-                draft_require(any(searches[s].get("matches") for s in ids), "related Repo needs a fixed contract search match")
+                draft_require(contract_boundary.has_related_match(repo, required_contracts, searches, ids),
+                              "related Repo needs a completed fixed contract search match")
         if state == "unresolved":
             incomplete = True
             gaps.append(f"{repo_id}: {row['reason']}")
@@ -725,8 +742,10 @@ def _validate(draft, manifest, context, api):
         if structured_dependencies:
             for path, message in dependency_assessment_evidence_errors(
                 row, f"draft.dependency_reviews.{candidate['id']}",
-                evidence=lambda items, _path: [evidence(item) for item in items],
+                evidence=lambda items, field: [evidence(item, behavior=field.endswith("behavior_evidence"))
+                                               for item in items],
                 searches=searches, involved=involved, candidate=candidate, selected=selected, review_sources=review_sources,
+                strict=review_policy.requires_verified_evidence(manifest),
             ):
                 draft_require(False, f"{path}: {message}")
 
@@ -750,25 +769,29 @@ def _validate(draft, manifest, context, api):
                               f"report_layout={REPORT_LAYOUT} finding needs complete {field}")
         draft_require(finding.get("owner") in OWNERS and finding.get("scenario_source") in ("code-derived", "reproduced"),
                 "finding needs a valid owner and scenario_source")
+        for _, message in reproduction_errors(finding, manifest):
+            draft_require(False, message)
         keys = evidence_list(finding)
         for message in finding_evidence_errors(keys, reviewed_anchors, involved):
             draft_require(False, message)
         fingerprint = tuple(finding[f].strip() for f in ("title", "trigger", "expected", "actual"))
         draft_require(fingerprint not in fingerprints, "duplicate finding")
         fingerprints.add(fingerprint)
+        anchored = not review_policy.requires_verified_evidence(manifest)
         excerpts = []
         for item in finding["evidence"]:
             raw = source_cache.read(repos[item["repo"]], item["source"], item["path"])
-            raw_lines = raw.splitlines()
+            source_text = review_content.decode_source(raw, item["path"])
+            decoded, _, lossy = source_text
             start, end = item.get("line_start"), item.get("line_end")
-            draft_require(not raw_lines or (start is not None and end is not None),
+            draft_require(not raw or (start is not None and end is not None),
                     "nonempty finding evidence needs explicit line_start and line_end")
-            # Match the byte-line intervals checked above before decoding Unicode.
-            selected_lines = b"\n".join(raw_lines[start - 1:end]) if raw_lines else None
-            excerpt, note = safe_excerpt(raw, item["path"], start, end)
+            if not anchored and decoded is not None and not lossy:
+                anchored = review_finding.overlaps(item, repos[item["repo"]], reviewed_anchors, source_cache, not raw)
+            excerpt, note = _decoded_excerpt(source_text, item["path"], start, end)
             excerpts.append({**item, "excerpt": excerpt, "snapshot_note": note,
-                             "content_sha256": hashlib.sha256(raw).hexdigest(), "excerpt_replaced_bytes":
-                             selected_lines is not None and selected_lines.decode("utf-8", errors="replace").encode("utf-8") != selected_lines})
+                             "content_sha256": hashlib.sha256(raw).hexdigest(), "excerpt_replaced_bytes": lossy})
+        draft_require(anchored, "finding must cite a changed line or a verified metadata change in a reviewed seed")
         findings.append({**finding, "evidence": excerpts})
     counts = {p: sum(f["priority"] == p for f in draft["findings"]) for p in PRIORITIES}
     preview = completion_preview(draft, manifest, [*gaps, *dependency_gaps], complete_gaps=True)
@@ -835,6 +858,8 @@ def report_summary(summary):
 
 
 def render(result, manifest):
+    import report_receipt
+    manual_markers = set()
     structured_dependencies = review_policy.requires_dependency_assessment(manifest)
 
     def mark(value):
@@ -863,7 +888,7 @@ def render(result, manifest):
             details.append(f"{indent}- Web Search 無法使用（{cell(unavailable)}）")
         for source in assessment.get("sources", []):
             details.append(f"{indent}- {cell(source['kind'])} · {cell(source['scope'])} <{redact(source['url'])}>")
-        labels = ("使用條件", "套件來源", "版本依據")
+        labels = ("使用條件", "套件來源", "版本依據", "版本行為證據")
         for field, label in zip(ASSESSMENT_EVIDENCE, labels):
             for item in assessment.get(field, []):
                 first, last = item.get("line_start"), item.get("line_end")
@@ -968,6 +993,10 @@ def render(result, manifest):
                       "**預期結果**", "", finding["expected"], "",
                       "**實際結果**", "", finding["actual"], "", "**證據**", "",
                       *paragraphs(optional(finding, "technical_explanation"), finding.get("evidence_summary", ""))])
+        if review_policy.requires_verified_evidence(manifest) and finding["scenario_source"] == "reproduced":
+            run = finding["reproduction"]
+            lines.extend([f"- 執行環境　{run['environment']}", f"- 操作步驟　{run['steps']}",
+                          f"- 觀察結果　{run['observed']}", ""])
         for evidence_index, evidence in enumerate(finding["evidence"]):
             if engineering and evidence_index == 2:
                 lines.extend(["<details>", f"<summary>其他證據（{len(finding['evidence']) - 2} 筆）</summary>", ""])
@@ -1026,11 +1055,13 @@ def render(result, manifest):
                 span = f":{entry['line_start']}–{entry['line_end']}" if entry.get("line_start") is not None else ""
                 lines.append(f"- 已有證據：{mark(name + '/' + entry['path'] + span)}；來源 {mark(entry['source'])}；固定版本 {mark(entry['ref'])}")
             lines.append("")
-        lines.extend(["僅編輯下列人工核對紀錄；保留上方固定判斷、缺口與證據。勾選不會自動重算審查結論。", "",
-                      "<!-- merge-confirmations:start -->", ""])
+        lines.extend(["僅編輯下列人工核對紀錄；保留上方固定判斷、缺口與證據。勾選不會自動重算審查結論。", ""])
+        manual_markers.add(len(lines))
+        lines.extend([report_receipt.START, ""])
         for item in result["pending_confirmations"]:
             lines.extend([f"- [ ] {item['id']} 已完成核對", "", "核對人：＿＿；日期：＿＿；確認結果與證據：＿＿", ""])
-        lines.extend(["<!-- merge-confirmations:end -->", ""])
+        manual_markers.add(len(lines))
+        lines.extend([report_receipt.END, ""])
     lines.extend(["### 下一步" if engineering else "## 下一步", ""])
     if result["next_steps"]:
         lines.extend(f"- {step['action']}（{step['owner']}）" for step in result["next_steps"])
@@ -1164,6 +1195,9 @@ def render(result, manifest):
     if not result["searches"]:
         lines.append("| 無搜尋紀錄 | — | — | — | — | 0 |")
     lines.extend(["", "</details>"])
+    for index, line in enumerate(lines):
+        if index not in manual_markers and "<!-- merge-confirmations:" in line:
+            lines[index] = line.replace("<!-- merge-confirmations:", "&lt;!-- merge-confirmations:")
     return redact("\n".join(lines)) + "\n"
 
 
@@ -1191,7 +1225,7 @@ def publish(context, draft, manifest, report_dir, *, timeout=180.0, on_stage=Non
                 on_stage(output, hashlib.sha256(stage.read_bytes()).hexdigest())
             if on_stage_receipt:
                 import report_receipt
-                on_stage_receipt(output, report_receipt.create(stage.read_text(encoding="utf-8"),
+                on_stage_receipt(output, report_receipt.create(stage.read_bytes().decode("utf-8"),
                                  review_outcome=report_receipt.summarize_review(result)))
             try:
                 report_publication.commit_report(stage, output)

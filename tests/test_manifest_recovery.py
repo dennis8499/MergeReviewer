@@ -161,6 +161,27 @@ class ManifestRecoveryTests(ReviewFixture):
         self.assertEqual(before + 1, workspace.load(self.context)["generation"])
         self.assertIsNone(recovery.read_pending(self.context))
 
+    def test_prepared_recovery_survives_a_locked_manifest_during_version_check(self):
+        previous = workspace.load(self.context)
+        failure, _ = self.replace_failures([sharing_error(32)] * 5)
+        with failure, mock.patch.object(recovery.time, "sleep"):
+            denied = self.step([self.inventory()])
+        self.assertEqual("retry-step", denied["next_action"])
+        pending = recovery.read_pending(self.context)
+        self.assertEqual("prepared", pending["state"])
+        with mock.patch.object(workspace, "load", side_effect=sharing_error(32)):
+            for action in (flow.check, flow.finish):
+                with self.subTest(action=action.__name__):
+                    diagnostic, code = action(self.root_runtime, self.identifier)
+                    self.assertEqual(3, code)
+                    self.assertEqual("retry-step", diagnostic["next_action"])
+            result = self.step(None)
+            self.assertEqual("retry-step", result["next_action"])
+            self.assertTrue(result["context_retained"])
+        self.assertEqual(pending, recovery.read_pending(self.context))
+        self.assertTrue(self.step(None)["complete"])
+        self.assertEqual(previous["generation"] + 1, workspace.load(self.context)["generation"])
+
     def test_evidence_step_and_prepared_retry_ignore_locked_author_state(self):
         before = workspace.load(self.context)
         draft_path = self.context / "draft.json"

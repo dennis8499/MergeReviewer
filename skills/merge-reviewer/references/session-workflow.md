@@ -4,6 +4,8 @@ Session 命令使用安裝套件的 `scripts/review_session.py`。工作台沿�
 
 ## 開始與恢復
 
+v4 將搜尋格式 `git-grep-z/v1` 固定在 `review_policy.search_format`。若收到 `use-original-helper`，請用原先綁定的套件續作，或保留舊請求並重新擷取。不要修改 manifest 或混用不同格式的紀錄。
+
 ~~~powershell
 python "<skill-dir>/scripts/review_session.py" start --workspace "<root>" --project "<Repo>" --base main --head feature/review --runtime-root "<runtime>" --draft-format compact
 ~~~
@@ -22,6 +24,8 @@ python "<skill-dir>/scripts/review_session.py" schema --operation author
 首輪傳 `initial_hunk_reads_file` 或 `initial_reads_file`。將獨立的固定讀取、指示及搜尋併成一批。跨 Repo 先[註冊契約](contract-boundaries.md)，再查固定消費端及影響鏈。用 [`author`](authoring.md) 保存草稿與 checkpoint，欄位依 `schema --operation <name>`。
 
 ## Artifact 續讀
+
+查閱舊版搜尋或 patch 時，若收到檢視版本不相容的提示，請用新操作 ID 重新查閱。v1–v3 搜尋只顯示可對應原生紀錄的命中，無法完整對應時會標為 `unresolved`。父提交補丁可顯示凍結的中間合併內容，finding 仍須引用最終變更的固定證據。
 
 用啟動回應的 `review_policy.artifact` 讀固定準則。一般 `view` 可用 `--artifact <id> --pointer /rules`。遇到 `paging_requests_file` 原樣傳回 `view --requests-file`，逐次保存續頁狀態。批次、舊版 continuation 與已讀管理見[分頁指引](paging-workflow.md)。需要唯讀查詢時可用工作台的 `view`，或在有 `read_only_inspection` 的版本加 `--read-only`。
 

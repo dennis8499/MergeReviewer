@@ -82,6 +82,8 @@ class ReviewReportTests(ReviewFixture):
             item.update(id=f"F-{index:03}", title=f"問題 {index}", trigger=f"觸發 {index}")
             item.update(evidence_summary=f"證據摘要 {index}", engineering_fix=f"工程改善 {index}")
             item["scenario_source"] = "code-derived" if index % 2 else "reproduced"
+            if item["scenario_source"] == "reproduced":
+                item["reproduction"] = {"steps": "Execute the fixture", "environment": "test", "observed": item["actual"]}
             draft["findings"].append(item)
         draft["next_steps"] = [{"owner": "QA", "action": "補做相關回歸測試。"}]
         (context / "draft.json").write_text(json.dumps(draft), encoding="utf-8")

@@ -5,12 +5,13 @@ import re
 import copy
 import contract_boundary as boundary
 import review_policy
+import review_finding
 from review_validation import (contract_anchor_sources, contract_has_impact_anchor,
                                coverage_impact_errors, coverage_reason, completion_preview,
                                blob_line_count_key, dependency_assessment_evidence_errors,
                                dependency_evidence_matches, dependency_review_status, dependency_usage_sources,
                                required_dependency_locations,
-                               evidence_within_involved_repos, finding_evidence_errors,
+                               evidence_within_involved_repos, finding_evidence_errors, reproduction_errors,
                                line_interval_valid, pending_confirmation_errors,
                                repo_disposition_error)
 
@@ -49,7 +50,7 @@ def inspect(draft, manifest, *, line_counts=None):
         found = []
         for index, row in enumerate(array(obj, key, path)):
             if need(isinstance(row, dict), f"{path}.{key}[{index}]", "must be an object"):
-                for name in ("id", "repo", "source", "path", "contract_id", "status", "outcome", "symbol", "search_scope"):
+                for name in ("id", "repo", "source", "path", "contract_id", "change_id", "status", "outcome", "symbol", "search_scope"):
                     if name in row and not isinstance(row[name], str):
                         add(f"{path}.{key}[{index}].{name}", "must be a string")
                         row[name] = None
@@ -82,7 +83,8 @@ def inspect(draft, manifest, *, line_counts=None):
     need(isinstance(draft.get("summary"), str) and draft["summary"].strip(), "draft.summary", "summary is required")
     for field in ("coverage", "impact_coverage", "repository_coverage", "findings", "merge_parent_review",
                   "next_steps", "tests_executed", "tests_not_executed", "limitations"):
-        need(isinstance(draft.get(field), list), "draft." + field, "must be an array")
+        if not need(isinstance(draft.get(field), list), "draft." + field, "must be an array"):
+            draft[field] = []
     if manifest.get("extension_enabled") is False:
         need(not draft.get("impact_coverage"), "draft.impact_coverage",
              "single-Repo review does not use cross-Repo impact coverage; keep this list empty")
@@ -148,8 +150,13 @@ def inspect(draft, manifest, *, line_counts=None):
             key = (item["repo"], item["source"], item["path"])
             if not (fixed and blob and interval):
                 continue
-            if start is not None and line_counts:
+            if line_counts:
                 count = line_counts.get(cached_source_key(key, source, blob))
+                if start is None:
+                    if path.startswith("draft.findings[") and type(count) is int and count > 0:
+                        add(place, "nonempty finding evidence needs explicit line_start and line_end")
+                    keys.append(key)
+                    continue
                 if type(count) is int and not need(line_interval_valid(start, end, count), place,
                                                    "evidence line interval is outside the frozen file"):
                     continue
@@ -180,7 +187,8 @@ def inspect(draft, manifest, *, line_counts=None):
                 sources = set()
             matches = [item for item in keys if item[0] == key[0] and item[2] == key[2] and item[1] in sources]
             need(bool(matches), place + ".evidence", "change coverage cites the wrong version/source")
-            reviewed_anchors.update(matches)
+            reviewed_anchors.update(review_finding.anchor_keys(manifest, repos.get(key[0], {}), key, matches,
+                                                               blob_at=blob_at))
             if (manifest.get("extension_enabled") and
                     (manifest.get("contract_scope_policy") != boundary.V2_POLICY or
                      outcomes.get(change_ids.get(key)) == "propagates")):
@@ -221,8 +229,9 @@ def inspect(draft, manifest, *, line_counts=None):
             reached.add(current)
             pending.extend(graph[current] - reached)
     need(set(nodes) == reached, "draft.impact_coverage", "impact graph has disconnected nodes")
+    contract_positions = {id(item): i for i, item in enumerate(manifest.get("changed_contracts", []))}
     for identifier, contract in contracts.items():
-        contract_place = "manifest.changed_contracts[" + str(next(i for i, item in enumerate(manifest["changed_contracts"]) if item is contract)) + "]"
+        contract_place = f"manifest.changed_contracts[{contract_positions[id(contract)]}]"
         contract_scope = boundary.scope(manifest, contract)
         need(isinstance(contract_scope, str) and contract_scope in boundary.SCOPES,
              contract_place + ".search_scope", "invalid search_scope")
@@ -268,10 +277,13 @@ def inspect(draft, manifest, *, line_counts=None):
     # boundary errors together. Descendants remain available for propagation checks.
     reviews = rows(draft, "boundary_reviews")
     if manifest.get("contract_scope_policy") == boundary.V2_POLICY:
-        required_changes = boundary.changes(manifest) if manifest.get("extension_enabled") else []
-        for change in required_changes:
-            identifier = change["id"]
-            selected_reviews = [row for row in reviews if row.get("change_id") == identifier]
+        index_v2 = boundary.v2_index(draft, manifest, contracts, nodes)
+        required_changes = index_v2[0]
+        by_change = {}
+        for row in reviews:
+            by_change.setdefault(row.get("change_id"), []).append(row)
+        for identifier in required_changes:
+            selected_reviews = by_change.get(identifier, [])
             place = row_path("boundary_reviews", selected_reviews[0]) if selected_reviews else "draft.boundary_reviews"
             def strict(condition, message):
                 if not condition:
@@ -281,8 +293,8 @@ def inspect(draft, manifest, *, line_counts=None):
                 strict(isinstance(values, list) and (values or not required), "fixed boundary evidence is required")
                 return evidence(values, place + ".evidence")
             try:
-                _, missing = boundary.validate({**draft, "boundary_reviews": selected_reviews}, manifest, contracts,
-                                               nodes, graph, searches, cite, strict, only={identifier})
+                _, missing = boundary.validate_v2({**draft, "boundary_reviews": selected_reviews}, manifest, contracts,
+                                                  nodes, graph, searches, cite, strict, only={identifier}, index=index_v2)
                 gaps.extend({"kind": "boundary", "id": identifier, "reason": reason} for reason in missing)
             except (ValueError, KeyError, TypeError) as exc:
                 add(place, str(exc))
@@ -328,7 +340,11 @@ def inspect(draft, manifest, *, line_counts=None):
             continue
         need(isinstance(ids, list) and all(i in searches and searches[i]["repo"] == repo_id for i in ids),
              place + ".search_ids", "invalid search IDs")
-        for identifier, contract in boundary.obligations(manifest, contracts, repo_id).items():
+        required = boundary.obligations(manifest, contracts, repo_id)
+        if expected and manifest.get("extension_enabled") and row.get("status") == "related":
+            need(boundary.has_related_match(repos.get(repo_id, {}), required, searches, ids),
+                 place + ".search_ids", "related Repo needs a completed fixed contract search match")
+        for identifier, contract in required.items():
             bound = [searches[i] for i in ids if i in searches and searches[i].get("contract_id") == identifier
                      and searches[i].get("status") == "complete" and searches[i].get("source") == repos.get(repo_id, {}).get("review_source")]
             need(bool(bound), place + ".search_ids", "missing contract search: " + identifier)
@@ -386,6 +402,8 @@ def inspect(draft, manifest, *, line_counts=None):
                  place + "." + field, "is required")
         need(finding.get("owner") in ("開發", "維運設定", "QA"), place + ".owner", "invalid owner")
         need(finding.get("scenario_source") in ("code-derived", "reproduced"), place + ".scenario_source", "invalid scenario source")
+        for suffix, message in reproduction_errors(finding, manifest):
+            add(place + "." + suffix, message)
         need(bool(finding.get("evidence")), place + ".evidence", "finding needs fixed evidence")
         keys = evidence(finding.get("evidence", []), place + ".evidence")
         for message in finding_evidence_errors(keys, reviewed_anchors, involved):
@@ -420,6 +438,7 @@ def inspect(draft, manifest, *, line_counts=None):
             for path, message in dependency_assessment_evidence_errors(
                 row, place, evidence=evidence, searches=searches, involved=involved,
                 candidate=candidate, selected=manifest["selected_repo"], review_sources=review_sources,
+                strict=review_policy.requires_verified_evidence(manifest),
             ):
                 add(path, message)
     for row in rows(draft, "next_steps"):

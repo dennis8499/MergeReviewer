@@ -47,7 +47,8 @@ def intervals(section, path, change):
         old, old_count, new, new_count = (int(value or b"1") for value in match.groups())
         if min(old, old_count, new, new_count) < 1:
             return None
-        body = [line[:1] for line in section[start + 1:end]
+        # diff.suppressBlankEmpty removes the context prefix on an empty line.
+        body = [line[:1] or b" " for line in section[start + 1:end]
                 if line != b"\\ No newline at end of file"]
         if set(body) - {b"-", b"+", b" "}:
             return None

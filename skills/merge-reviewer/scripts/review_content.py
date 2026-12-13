@@ -75,18 +75,23 @@ def redact_auth_lines(lines):
     return output, output != list(lines)
 
 
-def decode_source(raw: bytes, path: str = "") -> tuple[list[str] | None, str | None, bool]:
+def binary_path(path):
+    return PurePosixPath(path.replace("\\", "/")).suffix.lower() in _BINARY_SUFFIXES
+
+
+def decode_source(raw: bytes, path: str = "", *, keepends=False) -> tuple[list[str] | None, str | None, bool]:
     """Return byte-line-aligned text, encoding label, and whether decoding lost data.
 
     UTF-8 and BOM-marked UTF-16 are preferred. Taiwan legacy text is tried as
     CP950. Unknown byte sequences get a visibly lossy UTF-8 replacement view;
     binary blobs are returned without fabricated text lines.
     """
-    suffix = PurePosixPath(path.replace("\\", "/")).suffix.lower()
-    if suffix in _BINARY_SUFFIXES or any(raw.startswith(magic) for magic in _MAGIC):
+    if binary_path(path) or any(raw.startswith(magic) for magic in _MAGIC):
         return None, None, False
     if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
         encoding = "utf-16"
+    elif b"\0" in raw:
+        return None, None, False
     else:
         encoding = None
         for candidate in ("utf-8", "cp950"):
@@ -98,27 +103,23 @@ def decode_source(raw: bytes, path: str = "") -> tuple[list[str] | None, str | N
             break
     if encoding is None:
         return [line.decode("utf-8", errors="replace") for line in raw.splitlines()], "unknown", True
-    if b"\0" in raw and encoding != "utf-16":
-        return None, None, False
     try:
         decoded = raw.decode(encoding, errors="strict")
     except UnicodeDecodeError:
         return [line.decode("utf-8", errors="replace") for line in raw.splitlines()], "unknown", True
-    # Preserve Git's byte-based line numbering; Unicode separators inside text
-    # must not invent evidence lines.
-    byte_lines = raw.splitlines()
-    if not raw:
-        byte_lines = []
+    # Frozen reads count CR, LF and CRLF, but not Unicode separators.
     if encoding == "utf-16":
         # Split only on physical CR/LF delimiters. str.splitlines() also treats
         # Unicode separators as lines, which would break Git byte line numbers.
-        lines = re.split(r"\r\n|\r|\n", decoded)
-        if lines and not lines[-1] and decoded.endswith(("\r", "\n")):
-            lines.pop()
-        if lines:
-            lines[0] = lines[0].removeprefix("\ufeff")
+        lines, start = [], 0
+        for match in re.finditer(r"\r\n?|\n", decoded):
+            lines.append(decoded[start:match.end() if keepends else match.start()])
+            start = match.end()
+        if start < len(decoded) or not lines:
+            lines.append(decoded[start:])
+        lines[0] = lines[0].removeprefix("\ufeff")
     else:
-        lines = [line.decode(encoding, errors="strict") for line in byte_lines]
+        lines = [line.decode(encoding, errors="strict") for line in raw.splitlines(keepends=keepends)]
         if encoding == "utf-8" and lines:
             lines[0] = lines[0].removeprefix("\ufeff")
     sample = raw[:8192]
@@ -129,10 +130,36 @@ def decode_source(raw: bytes, path: str = "") -> tuple[list[str] | None, str | N
     return lines, encoding, False
 
 
+def git_aligned(raw, encoding, lines):
+    """Git uses LF only. Frozen reads also recognize bare CR and UTF-16."""
+    return encoding != "utf-16" and len(lines) == raw.count(b"\n") + int(bool(raw) and not raw.endswith(b"\n"))
+
+
+def git_line_numbers(raw, encoding, lines):
+    """Map each decoded read position to its containing LF-delimited row."""
+    if git_aligned(raw, encoding, lines):
+        return range(1, len(lines) + 1)
+    if encoding == "utf-16":
+        # NUL-bearing UTF-16 is not usable as native grep or patch evidence.
+        return ()
+    numbers, number = [], 1
+    for row in raw.splitlines(keepends=True):
+        numbers.append(number)
+        number += row.endswith(b"\n")
+    return numbers
+
+
 def has_trailing_newline(raw: bytes, encoding: str) -> bool:
     """Tell display callers whether the decoded source ended with a line break."""
-    errors = "replace" if encoding == "unknown" else "strict"
-    return raw.decode(encoding, errors=errors).endswith(("\n", "\r"))
+    if encoding == "utf-16":
+        return raw.decode(encoding).endswith(("\n", "\r"))
+    return raw.endswith((b"\n", b"\r"))
+
+
+def line_count(raw, path):
+    """Use the same physical lines as read, including BOM-marked UTF-16."""
+    lines, _, _ = decode_source(raw, path)
+    return len(lines) if lines is not None else len(raw.splitlines())
 
 
 def redact_lines(lines: list[str], path: str = "") -> tuple[list[str], bool]:

@@ -19,7 +19,7 @@ metadata:
 - 單 Repo 查本機呼叫端。多 Repo 按[契約邊界](references/contract-boundaries.md)沿資料流查直接與間接消費端。已定位者直接查證，身分未明時用固定契約詞搜尋。
 - 金額、狀態、批次配對、重試去重或契約異動，用同一個合法輸入比較兩版。保存結果與呼叫端證據後標記已審查。
 - 相依宣告、來源、鎖定檔或用法異動，依[套件查核](references/dependency-review.md)確認生效版本與觸發條件。Web Search 可用且允許時，開啟官方原文並對照固定呼叫端、設定或 CI。
-- 找齊本次引入、可觸發且可修正的缺陷。每個根因一項，以最小差異行及影響證據定 P0–P3。靜態重現用 `code-derived`。
+- 找齊本次引入、可觸發且可修正的缺陷。每個根因一項，以最小差異行及影響證據定 P0–P3。靜態推導用 `code-derived`。v4 的 `reproduced` 逐項附 `reproduction` 的步驟、環境和觀察結果。
 
 每完成一條影響鏈，用[草稿操作](references/authoring.md)保存判定及證據。以 `coverage` 對帳必要差異，缺證據填缺口或 `pending_confirmations`，未跑測試填 `tests_not_executed`。
 
