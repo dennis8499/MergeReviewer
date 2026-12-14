@@ -66,7 +66,7 @@ def git_spans(patch):
     return [tuple(int(value or 1) for value in hunk) for hunk in _HUNK.findall(patch)]
 
 
-def change_spans(cache, repo, before, after, old_path, new_path):
+def change_spans(cache, repo, before, after, old_path, new_path, *, encoding_changes=False):
     """Return old/new start and count in read coordinates, or None if alignment is impossible."""
     left = repo["sources"][before]
     old, new = _entry(cache, repo, before, old_path), _entry(cache, repo, after, new_path)
@@ -81,6 +81,8 @@ def change_spans(cache, repo, before, after, old_path, new_path):
         decoded.append(None if lossy else lines)
         if lines is not None and not review_content.git_aligned(data, encoding, lines):
             aligned = False
+    if encoding_changes and old and new and review_content.encoding_only(old["blob_sha"], new["blob_sha"], decoded):
+        return [(1, 1, 1, 1)] if decoded[0] else []
     if not aligned:
         if None in decoded:
             return None
@@ -98,7 +100,7 @@ def change_spans(cache, repo, before, after, old_path, new_path):
     return spans
 
 
-def overlaps(item, repo, reviewed, cache, empty):
+def overlaps(item, repo, reviewed, cache, empty, *, encoding_changes=False):
     """A clean merge must change the target. Fallback is only for non-clean previews."""
     path, name = item["path"], item["source"]
     if (repo["id"], name, path) not in reviewed:
@@ -120,9 +122,11 @@ def overlaps(item, repo, reviewed, cache, empty):
     new = _entry(cache, repo, after, new_path)
     if old and new and old["blob_sha"] == new["blob_sha"]:
         return old["mode"] != new["mode"] or old_path != new_path
-    key = (repo["id"], repo["sources"][before]["ref"], repo["sources"][after]["ref"], old_path, new_path)
+    key = (repo["id"], repo["sources"][before]["ref"], repo["sources"][after]["ref"], old_path, new_path,
+           encoding_changes)
     if key not in cache.spans:
-        cache.spans[key] = change_spans(cache, repo, before, after, old_path, new_path)
+        cache.spans[key] = change_spans(cache, repo, before, after, old_path, new_path,
+                                        encoding_changes=encoding_changes)
     spans = cache.spans[key]
     if spans is None:
         return False

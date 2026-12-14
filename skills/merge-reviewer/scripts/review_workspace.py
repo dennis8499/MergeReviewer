@@ -32,6 +32,8 @@ import merge_parent_coverage
 import contract_boundary
 import review_policy
 import review_search
+import review_content
+import review_coverage
 
 CONTEXT = "merge-reviewer-workspace-context/v3"
 RESULT = "merge-reviewer-workspace-result/v3"
@@ -63,8 +65,9 @@ def safe_path(root: Path, value: str) -> Path:
 def is_link(path: Path) -> bool:
     import stat
     try:
-        return path.is_symlink() or bool(getattr(path.lstat(), "st_file_attributes", 0)
-                                        & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+        info = path.lstat()
+        return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0)
+                                                 & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
     except FileNotFoundError:
         return False
 
@@ -226,6 +229,7 @@ class FixedSourceCache:
         self._patches = {}
         self.comparisons = {}
         self.spans = {}
+        self.display_cache = review_content.DisplayCache()
         self.index = index if index is not None else FixedSourceIndex()
 
     def _source_key(self, repo, name, path):
@@ -538,6 +542,18 @@ class CaptureTreeCache:
         self.context = context
         self.api = api
         self._trees = {}
+        self._refs = {}
+
+    def resolve_tree(self, repo, reference, environment):
+        # Only immutable object IDs can alias another source in this capture.
+        key = (repo["id"], repo["path"], reference, tuple(sorted(environment.items())))
+        immutable = bool(re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", reference))
+        if immutable and key in self._refs:
+            return self._refs[key]
+        tree = str(self.api.run_git(Path(repo["path"]), ["rev-parse", f"{reference}^{{tree}}"], env=environment)).strip()
+        if immutable:
+            self._refs[key] = tree
+        return tree
 
     def inventory(self, repo: dict, tree: str, environment: dict) -> tuple[list[dict], frozenset[str]]:
         inherited = {key: value for key, value in os.environ.items() if key.startswith("GIT_")}
@@ -565,10 +581,9 @@ class CaptureTreeCache:
 
 
 def add_source(context: Path, repo: dict, name: str, reference: str, api, *, env=None, tree_cache=None):
-    path = Path(repo["path"])
     env = env or {}
-    tree = str(api.run_git(path, ["rev-parse", f"{reference}^{{tree}}"], env=env)).strip()
     cache = tree_cache if tree_cache is not None else CaptureTreeCache(context, api)
+    tree = cache.resolve_tree(repo, reference, env)
     files, _ = cache.inventory(repo, tree, env)
     storage = env.get("GIT_OBJECT_DIRECTORY")
     repo["sources"][name] = {"ref": reference, "tree_sha": tree, "files": files,
@@ -710,23 +725,38 @@ def _seal_snapshot(context: Path, repo: dict, api, *, tree_cache=None, extra_com
     repo["snapshot"] = {"policy": SNAPSHOT_POLICY, "git_dir": relative,
                         "captured_at": datetime.now(timezone.utc).isoformat(), "object_format": object_format}
     write_snapshot_refs(context, repo)
-    verified_trees = {}
-    for source in repo["sources"].values():
+    # Resolve every source in the new store as part of the object-closure pass.
+    # Preserve input order even for identical commit and tree IDs.
+    sources = list(repo["sources"].values())
+    for source in sources:
         source["objects"] = relative + "/objects"
-        environment = source_environment(context, repo, source, api)
-        actual = str(api.run_git(destination, ["rev-parse", f"{source['ref']}^{{tree}}"], env=environment)).strip()
-        require(actual == source["tree_sha"], "frozen snapshot tree identity mismatch")
+    expressions = [f"{source['ref']}^{{tree}}" for source in sources] + sorted(object_ids)
+    environment = source_environment(context, repo, sources[0], api)
+    checked = str(api.run_git(destination, ["cat-file", "--batch-check"],
+                              input_bytes=("\n".join(expressions) + "\n").encode("ascii"),
+                              env=environment)).splitlines()
+    require(len(checked) == len(expressions), "frozen snapshot object closure is incomplete")
+    for source, result in zip(sources, checked):
+        fields = result.split()
+        require(len(fields) == 3 and fields[:2] == [source["tree_sha"], "tree"] and fields[2].isdigit(),
+                "frozen snapshot tree identity mismatch")
+    changed_blobs = {row.get(side) for row in repo.get("changed_files", []) for side in ("old_blob", "new_blob")}
+    blob_sizes = {}
+    for oid, result in zip(expressions[len(sources):], checked[len(sources):]):
+        fields = result.split()
+        require(len(fields) == 3 and fields[0] == oid and fields[2].isdigit(),
+                "frozen snapshot object closure is incomplete")
+        if oid in changed_blobs and fields[1] == "blob":
+            blob_sizes[oid] = int(fields[2])
+    verified_trees = {}
+    for source in sources:
         tree = source["tree_sha"]
         if tree not in verified_trees:
+            environment = source_environment(context, repo, source, api)
             listing = api.run_git(destination, ["ls-tree", "-r", "-z", tree], binary=True, env=environment)
             verified_trees[tree] = len([entry for entry in listing.split(b"\0") if entry])
         require(verified_trees[tree] == len(source["files"]),
                 "frozen snapshot inventory differs")
-    checked = str(api.run_git(destination, ["cat-file", "--batch-check"],
-                              input_bytes=("\n".join(sorted(object_ids)) + "\n").encode("ascii"),
-                              env=source_environment(context, repo, next(iter(repo["sources"].values())), api)))
-    require(len(checked.splitlines()) == len(object_ids) and all(len(line.split()) == 3 for line in checked.splitlines()),
-            "frozen snapshot object closure is incomplete")
     verify_parent_blobs(context, repo, api)
     if extra:
         bodies = api.run_git(destination, ["cat-file", "--batch"], binary=True,
@@ -740,6 +770,7 @@ def _seal_snapshot(context: Path, repo: dict, api, *, tree_cache=None, extra_com
         repo["instructions"].append({"repo": repo["id"], "source": repo["review_source"],
                                      "ref": primary["ref"], "path": path,
                                      "sha256": hashlib.sha256(content).hexdigest()})
+    return blob_sizes
 
 
 def instruction_names(version):
@@ -993,6 +1024,7 @@ def build(args, api) -> dict:
     manifest["refs_pinned_at"] = datetime.now(timezone.utc).isoformat()
     # All branch/peer object IDs are now fixed; sealing stays offline.
     api.capture_phase("snapshot-capture")
+    selected_sizes = {}
     def capture_record(record):
         """Capture one already pinned Repo into its private evidence directory."""
         candidate = actual = Path(record["path"])
@@ -1025,8 +1057,10 @@ def build(args, api) -> dict:
         if candidate != seed and not active:
             require(record["before"] == api.snapshot(actual), "Repo changed during capture; rebuild context")
         if candidate == seed or not active:
-            seal_snapshot(context, record, api, tree_cache=tree_cache,
-                          extra_commit_objects=record.get("ancestor_path", ()))
+            sizes = seal_snapshot(context, record, api, tree_cache=tree_cache,
+                                  extra_commit_objects=record.get("ancestor_path", ()))
+            if candidate == seed:
+                selected_sizes.update(sizes)
 
     def peer_outcome(record):
         try:
@@ -1082,6 +1116,11 @@ def build(args, api) -> dict:
     import review_dependencies
 
     manifest["dependency_no_fetch"] = args.no_fetch
+    manifest["review_policy"] = {"version": review_policy.VERSION}
+    if review_policy.requires_coverage(manifest):
+        manifest["coverage_requirements"] = review_coverage.capture(context, manifest, api, blob_sizes=selected_sizes)
+    if getattr(args, "_comparison_base", None):
+        manifest["comparison_base"] = args._comparison_base
     manifest["dependency_candidates"] = review_dependencies.candidates(context, manifest, api)
     review_policy.capture(context, manifest)
     manifest["capture_completed_at"] = datetime.now(timezone.utc).isoformat()
@@ -1154,15 +1193,17 @@ def required_coverage(manifest: dict) -> list[dict]:
     if ancestor_noop(manifest):
         return []
     required = []
+    seen = set()
     for repo in manifest["repositories"]:
         if repo["id"] not in manifest["seed_repos"]:
             continue
         for change in repo["changed_files"]:
             for path in dict.fromkeys([change["path"], change.get("old_path")]):
                 if path:
-                    item = {"repo": repo["id"], "source": change["source"], "path": path}
-                    if item not in required:
-                        required.append(item)
+                    key = repo["id"], change["source"], path
+                    if key not in seen:
+                        seen.add(key)
+                        required.append({"repo": repo["id"], "source": change["source"], "path": path})
     return required
 
 
@@ -1431,16 +1472,20 @@ def read(context: Path, manifest: dict, repo_id: str, path: str, api, source_nam
     name = source_name or repo["review_source"]
     content = cache.read(repo, name, path) if cache is not None else fixed_bytes(context, repo, name, path, api)
     import review_content
-    lines, encoding, lossy = review_content.decode_source(content, path)
+    digest = hashlib.sha256(content).hexdigest()
+    display = getattr(cache, "display_cache", None)
+    if not isinstance(display, review_content.DisplayCache):
+        display = review_content.DisplayCache(0)
+    lines, encoding, lossy, redacted = display.display(content, path, digest)
     result = {"repo": repo["id"], "source": name, "ref": repo["sources"][name]["ref"], "path": path,
-              "sha256": hashlib.sha256(content).hexdigest(), "byte_size": len(content),
+              "sha256": digest, "byte_size": len(content),
               "encoding": encoding, "lossy": lossy, "content_available": lines is not None}
     if lines is None:
         result.update(binary=True, lines=[], total_lines=None)
         if hunk is not None:
             result["hunk_fallback"] = "binary-source"
         return result
-    visible, redacted = review_content.redact_lines(lines, path)
+    visible = lines
     result["sensitive_values_redacted"] = redacted
     result["binary"] = False
     if hunk is not None:
@@ -1704,6 +1749,9 @@ def ordered_step(context, manifest, operations, api, *, on_progress=None, commit
                     raise ValueError(f"Unsupported step operation: {kind}")
                 artifact = review_runtime.store_view(context, result)
                 manifest["operations"][identifier] = {"fingerprint": fingerprint, "artifact": artifact, "op": kind}
+                if kind == "read" and review_policy.requires_coverage(manifest):
+                    if interval := review_coverage.read_range(result):
+                        manifest["operations"][identifier]["read_range"] = interval
                 save(context, manifest)
                 if on_progress:
                     on_progress("operation-complete", index + 1, len(operations), operation)

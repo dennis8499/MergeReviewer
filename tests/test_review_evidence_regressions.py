@@ -227,7 +227,7 @@ class ReviewEvidenceTests(ReviewFixture):
                     if line == 1:
                         with self.assertRaisesRegex(ValueError, "changed lines|removed lines"):
                             workspace.validate_contract(ctx, manifest, item, api)
-                        for version in review_policy.SUPPORTED_VERSIONS[:-1]:
+                        for version in review_policy.LEGACY_SEARCH_VERSIONS:
                             legacy = {**manifest, "review_policy": {"version": version}}
                             workspace.validate_contract(ctx, legacy, item, api)
                     else:
@@ -239,7 +239,7 @@ class ReviewEvidenceTests(ReviewFixture):
         repo = self.record(manifest)
         ref = repo["sources"]["head"]["ref"]
         cache = workspace.FixedSearchCache(ctx, api, legacy=True)
-        for version in review_policy.SUPPORTED_VERSIONS[:-1]:
+        for version in review_policy.LEGACY_SEARCH_VERSIONS:
             with self.subTest(version=version):
                 legacy = {"review_policy": {"version": version}}
                 for query in ("needle", "term"):
@@ -413,10 +413,10 @@ class MarkerTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "ledger differs"):
                 list(review_search.native_rows(output, ref, 0))
 
-    def test_format_guard_only_applies_to_v4(self):
+    def test_format_guard_applies_to_verified_evidence_policies(self):
         for version in review_policy.SUPPORTED_VERSIONS:
             manifest = {"review_policy": {"version": version, "search_format": "unknown"}}
-            if version == review_policy.EVIDENCE_VERSION:
+            if version in (review_policy.EVIDENCE_VERSION, review_policy.COVERAGE_VERSION):
                 with self.assertRaises(review_policy.SearchFormatError):
                     review_policy.require_supported_evidence(manifest)
             else:

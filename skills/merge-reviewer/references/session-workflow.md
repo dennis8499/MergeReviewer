@@ -4,7 +4,7 @@ Session 命令使用安裝套件的 `scripts/review_session.py`。工作台沿�
 
 ## 開始與恢復
 
-v4 將搜尋格式 `git-grep-z/v1` 固定在 `review_policy.search_format`。若收到 `use-original-helper`，請用原先綁定的套件續作，或保留舊請求並重新擷取。不要修改 manifest 或混用不同格式的紀錄。
+自 v4 起將搜尋格式 `git-grep-z/v1` 固定在 `review_policy.search_format`，重播時沿用擷取時的解碼規則。新版 v5 在 `review_policy.capture_format` 保存 `review-coverage/v2`。缺少此標記的開發版 v5 請求須用原套件續作或重新擷取。若收到 `use-original-helper`，請保留舊請求，不要修改 manifest 或混用不同格式的紀錄。
 
 ~~~powershell
 python "<skill-dir>/scripts/review_session.py" start --workspace "<root>" --project "<Repo>" --base main --head feature/review --runtime-root "<runtime>" --draft-format compact
@@ -13,6 +13,14 @@ python "<skill-dir>/scripts/review_session.py" start --workspace "<root>" --proj
 同版套件直接用 `start`，內建啟動預檢。舊版用 `capabilities` 確認格式，既有 v3 草稿依[證據契約](workspace-review.md)。續作以 `runtime_root` 和 `request_id` 查 `status --summary` 的 `next_action`，較舊 helper 用 `status`。
 
 單 Repo 可將 `--workspace` 和 `--project` 都指向 Git 根目錄。多根工作區加 `--workspace-file`。runtime 放在 Repo 外，Windows 報路徑過長時改用較短路徑。短分支名用本機 ref，遠端名觸發同步。離線用 `--no-fetch`，重同步用 `--refresh`。
+
+v5 的 `coverage_ref` 是必要行段的分頁入口。`file_summaries` 提示大型、產生或套件檔案，仍可依原有讀取流程取得全文。`check` 不呼叫 Git，`finish` 會重新驗證固定版本、實際行號與搜尋結果。
+
+### 比較已發布的審查
+
+在 `preflight` 及 `start` 加 `--compare-with <previous-request-id>`，限同一 runtime 與同一 Repo。先確認前次報告和收據可驗證，再從 `previous_review` 讀索引。問題依 Repo、路徑、符號和根因匹配。缺少辨識欄位或同鍵重複時保留待確認。只有重新查證後才填 `comparison_reviews`，每列包含唯一 `previous_key`、`verification` 及本次最終版本同一路徑的 `evidence`。舊版收據缺索引時顯示無法比較。
+
+發布後 `status` 的 `review_outcome` 保留 `priority_counts`、`coverage_summary`、`affected_repositories`、`dependency_summary` 及 `comparison_summary`。舊收據缺少的欄位表示未知。`--summary` 最多顯示三個 Repo 及歷次比較計數。工具耗時另見 `metrics`，未量測的模型用量維持未知。
 
 ## 同輪有序操作
 

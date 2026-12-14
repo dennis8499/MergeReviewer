@@ -50,11 +50,17 @@ def summarize_review(result):
         if isinstance(value, dict):
             return {key: clean(item) for key, item in value.items()}
         return value
+    extra = {}
+    if result.get("has_verified_summary"):
+        import review_outcomes
+        import review_coordinator as coordination
+        extra = clean(review_outcomes.summary(result))
+        extra["comparison_sha256"] = coordination.digest(extra["comparison_index"])
     return clean({"schema": OUTCOME, "outcome_available": True,
                   "review_complete": result["review_complete"], "review_status": result["review_status"],
                   "recommendation": result["recommendation"], "extension_status": result["extension_status"],
                   "pending_confirmation_count": pending, "gaps": list(dict.fromkeys(gaps)),
-                  "remaining": remaining})
+                  "remaining": remaining, **extra})
 
 
 def saved_review(job):
@@ -76,6 +82,11 @@ def saved_review(job):
         raise ValueError("Saved publication review outcome is invalid.")
     if receipt_value is not None and receipt_value != value:
         raise ValueError("Saved publication review outcome differs from its staged receipt.")
+    if "comparison_index" in value or "comparison_sha256" in value:
+        import review_coordinator as coordination
+        if (not isinstance(value.get("comparison_index"), dict)
+                or value.get("comparison_sha256") != coordination.digest(value["comparison_index"])):
+            raise ValueError("Saved comparison index differs from its publication digest.")
     return value
 
 

@@ -51,10 +51,10 @@ def author_update_schema():
         "search_ids": texts, **{key: evidence for key in ASSESSMENT_EVIDENCE},
         "sources": {"type": "array", "items": {"type": "object", "required": ["url", "kind", "scope"],
                     "properties": {"url": text, "kind": {"enum": list(UPSTREAM_SOURCE_KINDS)}, "scope": text}}},
-    }, "description": "Required for reviewed packages under review-agent/v3 and v4. In v4, affected packages require usage evidence and local conclusions also need distinct behavior_evidence. Pending candidates may save partial evidence."}
+    }, "description": "Required for reviewed packages under review-agent/v3 and later. From v4, affected packages require usage evidence and local conclusions also need distinct behavior_evidence. Pending candidates may save partial evidence."}
     properties = {
         "coverage": {"change_id": text, "status": {"enum": ["reviewed", "metadata-only", "not-reviewed"]},
-                     "reason": text, "evidence": evidence, "impact_ids": texts},
+                     "reason": text, "evidence": evidence, "impact_ids": texts, "behavior_required": {"type": "boolean"}},
         "boundary_reviews": {"change_id": text, "outcome": {"enum": ["contained", "propagates", "unresolved"]},
                              "reason": text, "evidence": evidence, "search_ids": texts, "boundary_contract_ids": texts},
         "repository_coverage": {"repo": text, "status": {"enum": ["seed", "related", "not-related", "unresolved"]},
@@ -63,15 +63,17 @@ def author_update_schema():
                                  "reason": text, "evidence": evidence, "final_ref": text},
         "impact_coverage": {"id": text, "repo": text, "source": text, "path": text,
                              "status": {"enum": ["reviewed", "not-reviewed"]}, "reason": text,
-                             "evidence": evidence, "related_to": texts, "contract_ids": texts},
+                             "evidence": evidence, "related_to": texts, "contract_ids": texts,
+                             "effect": {"enum": ["related", "affected", "compatible", "unknown"]}},
         "findings": {**{key: text for key in ("id", "title", "scenario", "trigger", "explanation", "expected", "actual", "impact", "fix",
                        "operation_scenario", "technical_trigger", "technical_explanation", "impact_scope",
                        "evidence_summary", "engineering_fix", "recommendation")},
                      "priority": {"enum": list(PRIORITIES)}, "owner": {"enum": sorted(OWNERS)},
+                     "symbol": text, "root_cause": text,
                      "reproduction": {"type": ["object", "null"], "required": ["steps", "environment", "observed"],
                                       "properties": {key: {"type": "string", "minLength": 1}
                                                      for key in ("steps", "environment", "observed")},
-                                      "description": "Required for reproduced findings under review-agent/v4."},
+                                      "description": "Required for reproduced findings under review-agent/v4 and later."},
                      "scenario_source": {"enum": ["code-derived", "reproduced"]}, "evidence": evidence},
         "dependency_reviews": {
             "candidate_id": text, "status": {"enum": ["reviewed", "unchanged", "pending"]},
@@ -93,6 +95,13 @@ def author_update_schema():
     updates = {field: {"type": "array", "merge_key": key, "items": {"type": "object", "required": [key],
                "properties": properties[field]}} for field, key in author.ROW_KEYS.items()}
     updates.update({field: texts for field in author.TEXT_LISTS})
+    checks = {key: text for key in ("change_id", "input", "before", "after", "verdict", "counterevidence")}
+    checks.update({key: properties["findings"][key] for key in ("scenario_source", "evidence", "reproduction")})
+    updates["behavior_checks"] = {"type": "array", "items": {"type": "object", "properties": checks,
+        "required": [key for key in checks if key != "reproduction"]}}
+    updates["comparison_reviews"] = {"type": "array", "items": {"type": "object",
+        "properties": {"previous_key": text, "verification": text, "evidence": evidence},
+        "required": ["previous_key", "verification", "evidence"]}}
     updates["impact_coverage"]["description"] = "Cross-Repo graph only when extension_enabled=true. Keep [] for a single Repo; local supporting reads belong in coverage/finding evidence."
     updates["next_steps"] = {"type": "array", "items": {"type": "object", "required": ["action", "owner"],
         "properties": {"action": text, "owner": {"enum": sorted(OWNERS)}}}}

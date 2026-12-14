@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+from pathlib import PurePosixPath
 from urllib.parse import urlsplit
 from dependency_formats import SEMVER, VERSION
 from dependency_versions import npm_satisfies, nuget_satisfies, nuget_version, pip_pin_matches, pip_version
@@ -168,6 +169,8 @@ def exact_package_version(ecosystem, version):
         return False
     if ecosystem == "python":
         return pip_version(version) is not None
+    if ecosystem == "go":
+        return version.startswith("v") and bool(SEMVER.fullmatch(version[1:]))
     if ecosystem == "nuget":
         try:
             return nuget_version(version) is not None
@@ -257,7 +260,9 @@ def dependency_assessment_errors(row, candidate, place, *, online, finding_ids, 
                 if detail.get(field) is not None and not exact_package_version(candidate.get("ecosystem"), detail[field]):
                     yield place + suffix + "." + field, "manual package assessment needs an exact effective version"
         elif independent is not True and any(
-            fixed_dependency_version(version, ecosystem=candidate.get("ecosystem")) is None for version in versions
+            fixed_dependency_version(candidate[side], ecosystem=candidate.get("ecosystem")) is None
+            and not (manual_go_version(candidate, side) and exact_package_version("go", row.get(side + "_version")))
+            for side in ("before", "after") if candidate.get(side) is not None
         ):
             yield assessment_path, "version-dependent conclusion needs fixed effective versions; save as pending"
     if reviewed and row.get("method") != ("upstream" if needs_upstream else "local"):
@@ -298,7 +303,34 @@ def distinct_dependency_context(items, declarations):
     return False
 
 
-def dependency_assessment_evidence_errors(row, place, *, evidence, searches, involved, candidate, selected, review_sources, strict=False):
+def manual_go_version(candidate, side):
+    return (candidate.get("ecosystem") == "go"
+            and (candidate.get(side) or {}).get("basis") in ("minimum", "checksum"))
+
+
+def _go_version_proven(items, selected, source, package, version, read_lines):
+    # Only a separate frozen resolution record can prove the selected version.
+    # Diagnostics checks the coordinates. Finish also verifies the literal pair.
+    refs = [item for item in items if isinstance(item, dict) and item.get("repo") == selected
+            and item.get("source") == source and isinstance(item.get("path"), str)
+            and PurePosixPath(item["path"]).name not in ("go.mod", "go.sum", "go.work", "go.work.sum")
+            and line_interval_valid(item.get("line_start"), item.get("line_end"))]
+    if read_lines is None:
+        return bool(refs)
+    versions = set()
+    for ref in refs:
+        for line in read_lines(ref):
+            # vendor/modules.txt headers or captured go list -m output.
+            fields = line.strip().removeprefix("# ").split()
+            if len(fields) >= 2 and fields[0] == package:
+                if len(fields) != 2:  # Includes unverified replacements.
+                    return False
+                versions.add(fields[1])
+    return versions == {version}
+
+
+def dependency_assessment_evidence_errors(row, place, *, evidence, searches, involved, candidate, selected,
+                                          review_sources, strict=False, read_lines=None):
     """Check assessment references using the caller's frozen-evidence reader."""
     declarations = row.get("evidence", [])
     declarations = [item for item in declarations if isinstance(item, dict) and item.get("repo") == selected
@@ -326,7 +358,13 @@ def dependency_assessment_evidence_errors(row, place, *, evidence, searches, inv
             if (field == "origin_evidence" and reviewed and assessment.get("origin") in ("local", "private")
                     and not local_candidate and keys and not distinct_dependency_context(items, declarations)):
                 yield path + "." + field, "nonpublic origin evidence must go beyond the package declaration"
-            if field == "version_evidence" and reviewed and candidate["kind"] == "file":
+            if field == "version_evidence" and reviewed and candidate.get("ecosystem") == "go":
+                package = candidate.get("package") or detail.get("package")
+                for side, source in zip(("before", "after"), candidate["sources"]):
+                    version = detail.get(side + "_version")
+                    if version is not None and not _go_version_proven(items, selected, source, package, version, read_lines):
+                        yield path + "." + field, "Go version needs independent module and version evidence on " + source
+            elif field == "version_evidence" and reviewed and candidate["kind"] == "file":
                 sides = [source for repo, source, _ in keys if repo == selected and source in candidate["sources"]]
                 for version, source in zip(("before_version", "after_version"), candidate["sources"]):
                     if detail.get(version) is not None and source not in sides:
@@ -411,6 +449,8 @@ def dependency_review_status(draft, manifest):
                 assessment = row.get("assessment")
                 valid = status == "pending" or version is not None or (
                     structured and isinstance(assessment, dict) and assessment.get("version_independent") is True)
+            elif structured and status == "reviewed" and manual_go_version(candidate, side):
+                valid = exact_package_version("go", supplied)
             elif structured and status == "reviewed" and version is None:
                 valid = False
             elif candidate.get("ecosystem") == "python" and fixed["basis"] in ("pinned", "declared"):
@@ -608,6 +648,13 @@ def line_interval_valid(first, last, count=None):
 
 def evidence_within_involved_repos(keys, involved):
     return all(key[0] in involved for key in keys)
+
+
+def finding_fingerprint(finding):
+    fields = [finding.get(k) for k in ("title", "trigger", "expected", "actual")]
+    if all(text_present(field) for field in fields):
+        return tuple(field.strip() for field in fields)
+    return None
 
 
 def reproduction_errors(finding, manifest):

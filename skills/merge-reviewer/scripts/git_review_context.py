@@ -1138,13 +1138,17 @@ def pin_branch_refs(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
         )
 
     base_input, head_input = args.base, args.head
+    # No remote sync is possible for two unqualified local names. Resolve
+    # these once, at the normal pinning point. Mixed inputs still need the
+    # full local preflight before any remote work can begin.
+    local_only = all("/" not in value or value.startswith("refs/heads/") for value in (base_input, head_input))
     # Verify local branch namespaces before any remote synchronization.
     for value in (base_input, head_input):
         target = remote_target_for_ref(repo, value)
         if target:
             if not git_ok(repo, ["check-ref-format", f"refs/heads/{target.branch}"]):
                 raise ReviewContextError(f"無效的遠端分支名稱：{value}")
-        elif resolve_commit_ref(repo, value)[0] is None:
+        elif not local_only and resolve_commit_ref(repo, value)[0] is None:
             raise ReviewContextError(
                 f"找不到本機分支：{value}；僅支援分支，不接受 tag、commit SHA 或 HEAD。",
                 hint="請確認本機分支名稱；遠端分支需加上 remote 前綴，例如 origin/main。",
@@ -1158,7 +1162,13 @@ def pin_branch_refs(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
         if active and value in active.pins:
             pin = active.pins[value]
             return pin["sha"], pin["ref"]
-        return resolve_commit_ref(repo, value)
+        result = resolve_commit_ref(repo, value)
+        if local_only and result[0] is None:
+            raise ReviewContextError(
+                f"找不到本機分支：{value}；僅支援分支，不接受 tag、commit SHA 或 HEAD。",
+                hint="請確認本機分支名稱；遠端分支需加上 remote 前綴，例如 origin/main。",
+            )
+        return result
     base_sha, base_resolved_ref = resolved(base_input)
     if not base_sha:
         raise ReviewContextError(

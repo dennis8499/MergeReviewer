@@ -12,6 +12,8 @@ from xml.etree.ElementTree import ParseError
 import dependency_formats as formats
 from dependency_formats import UnsupportedInput
 import dependency_gradle as gradle
+import dependency_locks
+import review_policy
 from dependency_maven import MavenProjects
 import dependency_npm as npm
 from dependency_nuget import CENTRAL_PROPS, NuGetProject, default_central_props, default_locks, effective_lock_groups
@@ -432,6 +434,12 @@ def candidates(context, manifest, api, *, cache=None):
     if not changed:
         return []
     kinds = {path: kind for path in all_paths if (kind := dependency_format(path))}
+    extra_locks = {}
+    if review_policy.requires_coverage(manifest):
+        for path in changed:
+            file = PurePosixPath(path)
+            if file.name in dependency_locks.FORMATS and "node_modules" not in file.parts:
+                extra_locks[path] = dependency_locks.FORMATS[file.name]
 
     # Discover consumers from both versions before intersecting their inputs with the changed paths.
     # Batch the initial declarations once per object, including unchanged parents and projects.
@@ -714,6 +722,19 @@ def candidates(context, manifest, api, *, cache=None):
                             and snap.parse(path, gradle.recognizable_lockfile) for snap in (old, new))):
                 manual("gradle", path, {path}, "Gradle lockfile applicability needs project evidence")
 
+    for path, ecosystem in sorted(extra_locks.items()):
+        handled.add(path)
+        try:
+            rows, residual = dependency_locks.changes(path, old, new)
+        except INPUT_ERRORS:
+            rows, residual = [], True
+        if rows:
+            info = common(ecosystem, path, {path})
+            result.extend({**info, **row} for row in rows)
+        if residual or not rows:
+            reason = ("Review changes beyond the extracted package versions" if rows
+                      else "Dependency file requires a fixed-source review")
+            manual(ecosystem, path, {path}, reason)
     for path in sorted(changed & kinds.keys()):
         kind = kinds[path]
         if path not in handled:

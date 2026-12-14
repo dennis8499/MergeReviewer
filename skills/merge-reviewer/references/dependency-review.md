@@ -1,6 +1,10 @@
 # 套件版本與相容性查核
 
-在完成相關差異前，逐項確認套件版本、官方上游結果與固定使用條件。以 `dependency_candidates` 對帳。套件已在使用但改用法、跨 Repo 的消費端新受影響，或宣告／鎖定／來源檔未產生候選時，從固定差異補查，例如 Cargo 或 Go 的鎖定版本。
+在完成相關差異前，逐項確認套件版本、官方上游結果與固定使用條件。以 `dependency_candidates` 對帳。套件已在使用但改用法、跨 Repo 的消費端新受影響，或宣告／鎖定／來源檔未產生候選時，從固定差異補查。
+
+v5 解析兩側 `pnpm-lock.yaml`、`yarn.lock`、`uv.lock`、`poetry.lock`、`Cargo.lock` 的單一明確套件版本。遇到多版本、來源無法辨認、增刪鎖定檔或中繼資料異動時，以檔案候選人工查核。若版本與來源、校驗值或相依關係一起改變，套件候選和檔案候選都要回答。依固定建置設定確認採用哪一份鎖定檔。
+
+`go.mod` 的 `require` 記為最低版本，`go.sum` 記為校驗紀錄，兩者皆不能單獨證明生效版本。依實際建置模式，在 `before_version`、`after_version` 填入各適用側的精確版號（如 `v1.7.0`）。用 `assessment.version_evidence` 分別引用固定的 `vendor/modules.txt` 模組標頭或已保存的 `go list -m` 結果。引用行應列出模組路徑及生效版號，遇到替代來源或解析不明時保留待確認。
 
 ## 確定生效版本
 
@@ -18,13 +22,13 @@ npm 區分安裝位置、適用鎖定檔及間接引入。Maven 核對父 POM、
 
 離線確認 `affected` 時，除了固定版本與觸發條件，還要引用能證明該版本行為的本機固定原始碼、契約或驗證紀錄。宣告與鎖定檔確定版本，呼叫端確定觸發。缺少必要的套件行為證據時，用 `pending` 與 `pending_confirmations` 保存要查的 API 行為、版本及觸發條件，並在報告保留待確認項。
 
-v4 的 `affected` 須提供 `usage_evidence` 的固定使用位置。僅有搜尋紀錄無法證明實際觸發。每個未使用上游原文的套件另填 `assessment.behavior_evidence`，引用含明確行號的固定版本行為依據，至少一處須與宣告、版本及使用位置不同。檔案候選逐一檢查 `package_changes[].assessment`，即使同一檔案也有線上公開套件。固定來源必須能無失真解碼，且引用行號須落在實際可讀範圍內。二進位檔與無法可靠解碼的文字無法證明套件行為。缺少行為依據時保留待確認。
+v4 起的 `affected` 須提供 `usage_evidence` 的固定使用位置。僅有搜尋紀錄無法證明實際觸發。每個未使用上游原文的套件另填 `assessment.behavior_evidence`，引用含明確行號的固定版本行為依據，至少一處須與宣告、版本及使用位置不同。檔案候選逐一檢查 `package_changes[].assessment`，即使同一檔案也有線上公開套件。固定來源必須能無失真解碼，且引用行號須落在實際可讀範圍內。二進位檔與無法可靠解碼的文字無法證明套件行為。缺少行為依據時保留待確認。
 
 ## 保存結論
 
 每個 `D-` ID 用一筆 `dependency_reviews`，以 `evidence` 引用固定宣告或鎖定檔。用 `unchanged` 記錄有固定證據的等效檔案變更。
 
-`review-agent/v3` 與 `review-agent/v4` 的 `reviewed` 套件需填 `assessment`。檔案候選在 `package_changes` 逐筆填套件名稱、版本、理由及各自的 `assessment`。以 `schema --operation author` 查欄位與固定引用格式。
+`review-agent/v3` 起的 `reviewed` 套件需填 `assessment`。檔案候選在 `package_changes` 逐筆填套件名稱、版本、理由及各自的 `assessment`。以 `schema --operation author` 查欄位與固定引用格式。
 
 - `origin` 保存 `public`、`private` 或 `local`。確認自研或私有來源時引用 `origin_evidence`，已固定的 workspace 套件路徑亦可作依據。線上公開套件用 `method: upstream`，其餘有充分本機證據時用 `local`。檔案候選有任何一筆上游查核即用 `upstream`。
 - 公開套件遇到 Web Search 工具不可用時，在 `assessment.web_search_unavailable_reason` 寫明原因，以固定本機證據保存 `not-affected` 或 `affected`，並以 `local` 保存結論。缺少必要證據時保存 `pending`。`no-relevant-issue` 用於已查證的上游範圍。

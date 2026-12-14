@@ -90,7 +90,19 @@ def replay(root, args, original):
     finished = run("finish", *identity)
     require(finished["state"] == "published" and finished["publication"]["verified"]
             and not finished["cleanup_pending"], "Publication or cleanup failed")
-    require(finished["review_outcome"] == prior["review_outcome"], "Review outcome differs")
+    outcome = finished["review_outcome"]
+    if args.v5:
+        from tests.benchmark_v5 import EXTRA
+        require(outcome == finished["report_receipt"]["review_outcome"] and EXTRA <= outcome.keys(),
+                "Missing v5 publication summary")
+        require(outcome["priority_counts"] == dict(P0=0, P1=0, P2=1, P3=0)
+                and outcome["coverage_summary"]["gaps"] == 0 and outcome["coverage_summary"]["reviewed"] == 1
+                and outcome["coverage_summary"]["required_intervals"] == outcome["coverage_summary"]["observed_intervals"]
+                and not outcome["affected_repositories"] and outcome["comparison_summary"] is None
+                and not outcome["dependency_summary"]["total"] and len(outcome["comparison_index"]["findings"]) == 1,
+                "Recorded case failed the v5 outcome checks")
+        outcome = {k: v for k, v in outcome.items() if k not in EXTRA}
+    require(outcome == prior["review_outcome"], "Review outcome differs")
     path = Path(finished["report_path"])
     require(sha(path) == finished["report_receipt"]["report_sha256"], "Receipt mismatch")
     reading = read(args.records / (name + ".reading.json"))
@@ -116,6 +128,7 @@ def main(argv=None):
     parser.add_argument("--records", type=Path, required=True, help="Original results, receipts and readings")
     parser.add_argument("--fixtures", type=Path, required=True, help="Parent of the preserved va and vb fixtures")
     parser.add_argument("--output", type=Path, required=True, help="New directory for the replay reports")
+    parser.add_argument("--v5", action="store_true", help="Check the additional v5 summaries against this fixture.")
     args = parser.parse_args(argv)
     actual = sha(args.archive)
     require(actual == args.expected_sha256.lower(), "Candidate ZIP digest mismatch")

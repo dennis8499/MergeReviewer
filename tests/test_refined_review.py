@@ -301,6 +301,10 @@ class BoundaryV2Tests(ReviewFixture):
         result = workspace.read(context, manifest, root["repo"], root["path"], api, root["source"])
         self.assertEqual([1, 2], [line["line"] for line in result["lines"]])
         self.assertIn("\u0085", result["lines"][0]["text"])
+        # A direct read does not save a session operation. Cite both physical
+        # lines explicitly, without treating U+0085 as a third line.
+        self.assertFalse(workspace_report.validate(draft, manifest, context)["review_complete"])
+        draft["coverage"][0]["evidence"][0]["line_end"] = result["lines"][-1]["line"]
         self.assertTrue(workspace_report.validate(draft, manifest, context)["review_complete"])
 
     def test_ordinary_utf8_path_uses_batched_search(self):

@@ -78,7 +78,7 @@ def _batches(cache, repo, name):
         yield entries, directory, env
 
 
-def _scan(cache, repo, name, queries, *, legacy=False):
+def _scan(cache, repo, name, queries, *, legacy=False, pre_v5=False):
     import review_coordinator
     ref = repo["sources"][name]["ref"]
     matches = {term: ([], [], {} if legacy else set()) for term in queries}
@@ -95,7 +95,7 @@ def _scan(cache, repo, name, queries, *, legacy=False):
             data = bodies[oid]
             if data.isascii() and not any(token in data for token in literal_bytes):
                 continue
-            lines, encoding, uncertain = review_content.decode_source(data, path)
+            lines, encoding, uncertain = review_content.decode_source(data, path, pre_v5=pre_v5)
             lossy |= uncertain
             if lines is None or uncertain:
                 continue
@@ -161,10 +161,28 @@ def evaluate(cache, manifest, repo, name, query, *, replay=False):
         return {"output": native, "matches": native.splitlines()}, {}
     require(not any(char in query for char in "\r\n\0"), "search needs one literal term")
     key = (repo["id"], name, repo["sources"][name]["ref"])
-    decoded = cache.decoded.setdefault(key, {})
+    if not replay and review_policy.requires_coverage(manifest) and getattr(cache, "persistent", False):
+        # The operation cache already binds Git output to the frozen object
+        # store, flags and environment. Only reuse a completed, display-safe
+        # negative from this session. Publication always scans again.
+        if code == 1 and not native:
+            digest, _ = native_digest((), key[2], query, ())
+            if not hasattr(cache, "negative_searches"):
+                cache.negative_searches = {
+                    (r.get("repo"), r.get("source"), r.get("ref"), r.get("query"), r.get("native_sha256"))
+                    for r in manifest.get("searches", []) if r.get("status") == "complete"
+                    and r.get("display_policy") == DISPLAY and r.get("matches") == []
+                    and r.get("output") == "" and r.get("lossy") is False}
+            if (*key, query, digest) in cache.negative_searches:
+                cache.terms.get(key[:2], set()).discard(query)
+                return ({"output": "", "matches": [], "native_sha256": digest},
+                        {"output": "", "matches": [], "display_policy": DISPLAY,
+                         "lossy": False, "sensitive_values_redacted": False})
+    pre_v5 = not review_policy.requires_coverage(manifest)
+    decoded = cache.decoded.setdefault((*key, pre_v5, strict), {})
     if query not in decoded:
         queries = cache.terms.pop(key[:2], set()) | {query}
-        decoded.update(_scan(cache, repo, name, queries, legacy=not strict))
+        decoded.update(_scan(cache, repo, name, queries, legacy=not strict, pre_v5=pre_v5))
     raw, shown, locations, lossy = decoded[query]
     # A text-like binary suffix or magic may have been skipped. Never turn a
     # positive native hit into a completed negative search.
@@ -212,16 +230,17 @@ def verify(cache, manifest, repo, record):
             "fixed search ledger differs from captured objects")
 
 
-def _patch_text(data, path):
+def _patch_text(data, path, cache=None):
     """Redact the complete source before grouping decoded records by Git LF row."""
-    decoded, encoding, lossy = review_content.decode_source(data, path)
-    if decoded is None or lossy or encoding == "utf-16":
+    if not isinstance(cache, review_content.DisplayCache):
+        cache = review_content.DisplayCache(0)
+    shown, encoding, lossy, _ = cache.display(data, path)
+    if shown is None or lossy or encoding == "utf-16":
         return None
-    shown = review_content.redact_lines(decoded, path)[0]
-    if review_content.git_aligned(data, encoding, decoded):
+    if review_content.git_aligned(data, encoding, shown):
         return shown
     grouped = []
-    for number, text in zip(review_content.git_line_numbers(data, encoding, decoded), shown):
+    for number, text in zip(review_content.git_line_numbers(data, encoding, shown), shown):
         if number > len(grouped):
             grouped.append([])
         grouped[-1].append(text)
@@ -339,7 +358,8 @@ def display_patch(lines, repo, cache, *, patch_path=None, first=1, last=None):
         bodies = cache.patch_contents(repo, requests)
     else:
         bodies = {key: cache.read(repo, names[0], key[1]) for key, names in requests.items()}
-    sources = {key: _patch_text(data, key[1]) for key, data in bodies.items()}
+    display = getattr(cache, "display_cache", None)
+    sources = {key: _patch_text(data, key[1], display) for key, data in bodies.items()}
     for index, marker, refs in pending:
         texts = []
         for key, pos in refs:

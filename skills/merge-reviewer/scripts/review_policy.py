@@ -11,9 +11,12 @@ LEGACY_VERSION = "review-agent/v1"
 OVERRIDE_VERSION = "review-agent/v2"
 ASSESSMENT_VERSION = "review-agent/v3"
 EVIDENCE_VERSION = "review-agent/v4"
-VERSION = EVIDENCE_VERSION
+COVERAGE_VERSION = "review-agent/v5"
+VERSION = COVERAGE_VERSION
 SEARCH_FORMAT = "git-grep-z/v1"
-SUPPORTED_VERSIONS = (LEGACY_VERSION, OVERRIDE_VERSION, ASSESSMENT_VERSION, EVIDENCE_VERSION)
+CAPTURE_FORMAT = "review-coverage/v2"
+LEGACY_SEARCH_VERSIONS = (LEGACY_VERSION, OVERRIDE_VERSION, ASSESSMENT_VERSION)
+SUPPORTED_VERSIONS = (*LEGACY_SEARCH_VERSIONS, EVIDENCE_VERSION, COVERAGE_VERSION)
 RULES = Path(__file__).resolve().parent.parent / "references" / "review-rules.md"
 INPUT_FIELDS = ("review_policy", "dependency_candidates", "dependency_no_fetch")
 
@@ -28,18 +31,26 @@ class SearchFormatError(EvidenceVersionError):
 
 def requires_dependency_assessment(manifest):
     policy = manifest.get("review_policy")
-    return isinstance(policy, dict) and policy.get("version") in (ASSESSMENT_VERSION, EVIDENCE_VERSION)
+    return isinstance(policy, dict) and (policy.get("version") == ASSESSMENT_VERSION or requires_verified_evidence(manifest))
 
 
 def requires_verified_evidence(manifest):
     policy = manifest.get("review_policy")
-    return isinstance(policy, dict) and policy.get("version") == EVIDENCE_VERSION
+    return isinstance(policy, dict) and policy.get("version") in (EVIDENCE_VERSION, COVERAGE_VERSION)
+
+
+def requires_coverage(manifest):
+    policy = manifest.get("review_policy")
+    return isinstance(policy, dict) and policy.get("version") == COVERAGE_VERSION
 
 
 def require_supported_evidence(manifest):
     if requires_verified_evidence(manifest) and manifest["review_policy"].get("search_format") != SEARCH_FORMAT:
         raise SearchFormatError("Incompatible v4 search evidence. Resume with the original bound MergeReviewer helper "
                                 "or capture a new request.")
+    if requires_coverage(manifest) and manifest["review_policy"].get("capture_format") != CAPTURE_FORMAT:
+        raise EvidenceVersionError("Incompatible v5 coverage and dependency inputs. Resume with the original "
+                                   "bound MergeReviewer helper or capture a new request.")
     if "review_evidence_version" in manifest or "patch_receipt" in manifest:
         raise EvidenceVersionError("Resume this request with its original bound MergeReviewer helper or capture a new request")
 
@@ -52,13 +63,18 @@ def _owner_path(context):
 
 
 def _input_digest(manifest):
-    return coordination.digest({field: manifest[field] for field in INPUT_FIELDS})
+    inputs = {field: manifest[field] for field in INPUT_FIELDS}
+    if requires_coverage(manifest):
+        inputs["coverage_requirements"] = manifest.get("coverage_requirements")
+        inputs["comparison_base"] = manifest.get("comparison_base")
+    return coordination.digest(inputs)
 
 
 def capture(context, manifest):
     rules = RULES.read_bytes()
     artifact = review_runtime.store_view(context, {"rules": rules.decode("utf-8")})
     manifest["review_policy"] = {"version": VERSION, "search_format": SEARCH_FORMAT,
+                                 "capture_format": CAPTURE_FORMAT,
                                  "sha256": hashlib.sha256(rules).hexdigest(), "artifact": artifact}
     path = _owner_path(context)
     owner = coordination.read_json(path)

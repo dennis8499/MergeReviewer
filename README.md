@@ -27,7 +27,7 @@ $merge-reviewer 審查 OrderService 的 main 與 feature/payment
 - **套件。** 按生效版本及平台檢查編譯、相依還原與執行。允許連網時以 Web Search 開啟官方上游資料，將觸發條件對照固定呼叫端或 CI。`--no-fetch` 使用本機證據。[套件查核](skills/merge-reviewer/references/dependency-review.md)
 - **交付。** 報告存於選定 Repo 的 `review-reports/`，列出固定分支、優先程度、差異行、影響與缺口。用 request ID 續作或查詢發布結果。[操作指引](skills/merge-reviewer/references/session-workflow.md) · [報告格式](skills/merge-reviewer/references/report-style.md)
 
-新請求使用 `review-agent/v4`，逐項核對實際差異行與重現紀錄。本機查核受影響套件時，需另外引用固定版本的行為證據。舊請求續作、報告收據與草稿替換方式見 [0.27.3 版本說明](docs/releases/v0.27.3.md)。
+新請求使用 `review-agent/v5`。審查者要核對文字差異行，針對業務邏輯記錄同一輸入在兩版的結果。`status --summary` 可查問題數量、覆蓋、套件與跨 Repo 影響。需比較前次結果時，在 `start` 加 `--compare-with <已發布的 request ID>`。舊請求沿用擷取時的規則。[版本說明](docs/releases/v0.27.3.md)
 
 ## 驗證
 

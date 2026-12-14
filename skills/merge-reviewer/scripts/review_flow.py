@@ -196,6 +196,13 @@ def launch_preflight(args):
                                                 f"repo-{repositories.index(selected):03}", object_format=object_format)
             except (ValueError, OSError, api.ReviewContextError) as exc:
                 error("runtime_root", exc)
+    previous = getattr(args, "compare_with", None)
+    if previous is not None and selected and "runtime_root" in canonical:
+        try:
+            comparison_base(root, previous, args.request_id, selected)
+            canonical["compare_with"] = previous
+        except (ValueError, OSError) as exc:
+            error("compare_with", exc)
     return {"schema": "MergeReviewPreflight/v1", "valid": not errors, "errors": errors,
             "canonical_inputs": canonical, "selected_repo": str(selected) if selected else None,
             "network_calls": 0, "writes": 0}
@@ -205,6 +212,24 @@ def job_path(root, identifier):
     if not coordination.IDENTIFIER.fullmatch(identifier or ""):
         raise ValueError("request_id must be 32 hexadecimal characters.")
     return root / "jobs" / (identifier + ".json")
+
+
+def comparison_base(root, previous, current, seed):
+    import report_receipt
+    import review_outcomes
+    path = coordination.plain(job_path(root, previous))
+    if previous == current or not path.is_file():
+        raise ValueError("Comparison requires another published request in this runtime.")
+    job = coordination.read_json(path)
+    project = job.get("inputs", {}).get("project")
+    if (job.get("state") != "published" or job.get("request_id") != previous or not project
+            or Path(project).resolve() != Path(seed).resolve()):
+        raise ValueError("Comparison requires a published request from the same selected Repo.")
+    report_receipt.verify(job)
+    outcome = report_receipt.saved_review(job)
+    if outcome.get("comparison_index") is not None and (job.get("report_receipt") or {}).get("review_outcome") != outcome:
+        raise ValueError("Comparison requires the index saved in the original publication receipt.")
+    return review_outcomes.previous(previous, seed, outcome)
 
 
 def response_context(root, identifier, *, create=False):
@@ -498,6 +523,8 @@ def status_summary(value):
         result["review_outcome"] = {key: outcome[key] for key in (
             "outcome_available", "review_complete", "review_status", "recommendation",
             "pending_confirmation_count", "extension_status") if key in outcome}
+        import review_outcomes
+        result["review_outcome"].update(review_outcomes.compact(outcome))
     elif value["state"] == "cancelled":
         action = _cancel_next_action(value)
     elif value["state"] in TERMINAL:
@@ -582,6 +609,8 @@ def draft_template(manifest, draft_format="v3"):
             "limitations": [], "scope_notes": []}
     if "dependency_candidates" in manifest:
         result["dependency_reviews"] = []
+    # Keep the initial draft byte-compatible with existing author operations.
+    # The optional v5 lists are created by the first explicit update.
     selected = next((repo for repo in manifest.get("repositories", [])
                      if repo.get("id") == manifest.get("selected_repo")), {})
     final = selected.get("sources", {}).get("merge-preview", selected.get("sources", {}).get("head", {}))
@@ -645,6 +674,13 @@ def initial_read_requests(manifest):
             add(source_name, path)
         if not any(blobs(name, path) for name in ("base", "head", "merge-preview")):
             add("merge-base", path)
+    for rule in manifest.get("coverage_requirements", []):
+        for name, path, oid, _, _ in rule["ranges"]:
+            if name == "merge-base":
+                left = blobs(name, path)
+                if len(left) == 1 and not any(entry.get("blob_sha") == oid
+                        and entry.get("mode") == left[0].get("mode") for entry in blobs("base", path)):
+                    add(name, path)
     for view in manifest.get("required_merge_views", []):
         if not view.get("parent_content_available"):
             continue
@@ -1145,6 +1181,8 @@ def start(args):
               "workspace_file": str(Path(args.workspace_file).resolve()) if args.workspace_file else None,
               "auth_scope": args.auth_scope, "refresh": args.refresh, "no_fetch": args.no_fetch,
               "draft_format": args.draft_format}
+    if getattr(args, "compare_with", None) is not None:
+        inputs["compare_with"] = args.compare_with
     fingerprint = coordination.digest(inputs)
     lock = coordination.FileLock(path.with_suffix(".owner.lock"))
     if not lock.acquire(blocking=False):
@@ -1199,6 +1237,8 @@ def start(args):
             arguments.append("--no-fetch")
         capture = api.parse_args(arguments)
         capture._prepared_context = str(context)
+        if "compare_with" in inputs:
+            capture._comparison_base = comparison_base(root, inputs["compare_with"], identifier, seed)
         capture._workspace_discovery = (declared, workspace_file, roots, repositories, seed, workspace_digest)
         began = time.perf_counter()
         with active.activate():
@@ -1255,6 +1295,15 @@ def start(args):
                            "local_search": {"id": "local-search-1", "op": "search",
                                             "change_id": "<boundary change ID>", "query": "<local use>"}},
                  "authoring_schema": "merge-reviewer-authoring/v1"}
+        if "comparison_base" in manifest:
+            guide["previous_review"] = manifest["comparison_base"]
+        if manifest.get("coverage_requirements"):
+            import review_coverage
+            guide["coverage_ref"] = view_continuation(context, review_runtime.store_view(
+                context, manifest["coverage_requirements"]), "", 0)
+            summaries = review_coverage.file_summaries(manifest)
+            if summaries:
+                guide["file_summaries"] = summaries
         if args.draft_format == "compact":
             guide["draft_sha256"] = coordination.file_digest(context / "draft.json")
             guide["step"]["operations"].append("author")
@@ -2293,6 +2342,7 @@ def parser(help_command=None):
     add("--refresh", action="store_true")
     add("--auth-scope", default=os.environ.get("GITLAB_WORKSPACE_AUTH_SCOPE", ""))
     add("--no-fetch", action="store_true")
+    add("--compare-with", help="Previous published request ID in this runtime for the same Repo")
     add("--git-timeout", type=float, default=180)
     add("--artifact", help="Read a persisted oversized terminal response with status")
     add("--artifact-scope", choices=("context", "runtime"),

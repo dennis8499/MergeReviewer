@@ -6,12 +6,13 @@ import copy
 import contract_boundary as boundary
 import review_policy
 import review_finding
+import review_coverage
 from review_validation import (contract_anchor_sources, contract_has_impact_anchor,
                                coverage_impact_errors, coverage_reason, completion_preview,
                                blob_line_count_key, dependency_assessment_evidence_errors,
                                dependency_evidence_matches, dependency_review_status, dependency_usage_sources,
                                required_dependency_locations,
-                               evidence_within_involved_repos, finding_evidence_errors, reproduction_errors,
+                               evidence_within_involved_repos, finding_evidence_errors, finding_fingerprint, reproduction_errors,
                                line_interval_valid, pending_confirmation_errors,
                                repo_disposition_error)
 
@@ -126,6 +127,7 @@ def inspect(draft, manifest, *, line_counts=None):
             source_keys[key] = blob_line_count_key(key[0], key[1], source["ref"], key[2], blob.get("blob_sha"))
         return source_keys[key]
 
+    fixed_lines = set()
     def evidence(items, path, *, indexed=True):
         keys = []
         if not isinstance(items, list):
@@ -160,6 +162,8 @@ def inspect(draft, manifest, *, line_counts=None):
                 if type(count) is int and not need(line_interval_valid(start, end, count), place,
                                                    "evidence line interval is outside the frozen file"):
                     continue
+            if indexed and start is not None:
+                fixed_lines.add((*key, start, end))
             keys.append(key)
         return keys
 
@@ -389,8 +393,13 @@ def inspect(draft, manifest, *, line_counts=None):
             need(any(parent_evidence(item) for item in citations), place + ".evidence",
                  "merge-parent review needs its fixed parent evidence")
     previous_priority = -1
+    fingerprints = {}
     for index, finding in enumerate(rows(draft, "findings")):
         place = row_path("findings", finding)
+        fingerprint = finding_fingerprint(finding)
+        if fingerprint:
+            first = fingerprints.setdefault(fingerprint, index)
+            need(first == index, place, f"duplicate finding: merge with findings[{first}] and renumber any references")
         need(finding.get("id") == f"F-{index + 1:03}", place + ".id", "finding IDs must be sequential")
         priorities = ("P0", "P1", "P2", "P3")
         priority = finding.get("priority")
@@ -449,6 +458,11 @@ def inspect(draft, manifest, *, line_counts=None):
     for field in ("tests_executed", "tests_not_executed", "limitations", "scope_notes"):
         for index, value in enumerate(array(draft, field)):
             need(isinstance(value, str), f"draft.{field}[{index}]", "must be a string")
+    if not errors:
+        import review_outcomes
+        _, semantic_gaps = review_outcomes.assess(draft, manifest, evidence, involved, add)
+        gaps.extend({"kind": "change", "reason": reason}
+                    for reason in [*semantic_gaps, *review_coverage.gaps(draft, manifest, citations=fixed_lines)])
     preview = completion_preview(draft, manifest, gaps, errors=errors)
     return {"errors": errors, "gaps": preview["blocking_gaps"], **preview,
             "ready_for_finish": not errors and not preview["blocking_gaps"],

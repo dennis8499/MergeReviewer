@@ -94,7 +94,7 @@ def expand(draft, manifest, context):
                 "line_start": first, "line_end": last}
 
     for field in ("coverage", "impact_coverage", "boundary_reviews", "merge_parent_review",
-                  "findings", "pending_confirmations", "dependency_reviews"):
+                  "findings", "pending_confirmations", "dependency_reviews", "behavior_checks", "comparison_reviews"):
         rows = result.get(field, [])
         if not isinstance(rows, list):
             continue  # The common validator reports the ordinary shape error.

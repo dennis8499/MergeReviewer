@@ -25,11 +25,23 @@ def patch_sections(lines, headers=None):
     return sections
 
 
+def headers_for(path):
+    """Match only exact known paths. Git can quote non-ASCII bytes as octal."""
+    from review_workspace import FixedSearchCache
+    raw = path.encode("utf-8")
+    pairs = [(b"a/" + raw, b"b/" + raw)]
+    if not path.isascii():
+        pairs.append(tuple(FixedSearchCache._quoted_path(p + path, True).encode("ascii") for p in ("a/", "b/")))
+    for left, right in pairs:
+        tab = b"\t" if b" " in raw else b""
+        yield b"diff --git " + left + b" " + right, [b"--- " + left + tab, b"+++ " + right + tab]
+
+
 def intervals(section, path, change):
     old_blob, new_blob = change["old_blob"], change["new_blob"]
     if not isinstance(old_blob, str) or not isinstance(new_blob, str):
         return None
-    if len(section) < 4 or section[1:3] != [b"--- a/" + path, b"+++ b/" + path]:
+    if len(section) < 4 or not any(section[1:3] == pair for _, pair in headers_for(path.decode("utf-8"))):
         return None
     index = INDEX.fullmatch(section[0])
     if not index or not all(blob.startswith(prefix.decode("ascii"))
@@ -103,13 +115,13 @@ def initial_read_requests(context, manifest, full_requests):
                and row.get("status") == "M" and row.get("old_path") is None and row.get("binary") is False
                and row.get("old_mode") == row.get("new_mode") in REGULAR_MODES
                and row.get("old_blob") and row.get("new_blob")
-               and re.fullmatch(r"[A-Za-z0-9._/-]+", row["path"])]
+               and row["path"].isprintable() and not set('"\\').intersection(row["path"])]
     if not changes:
         return None
-    headers = {change["path"]: patch_header(change["path"]) for change in changes}
+    headers = {change["path"]: list(headers_for(change["path"])) for change in changes}
     try:
         with workspace.safe_path(context, patch).open("rb") as stream:
-            sections = patch_sections(stream, set(headers.values()))
+            sections = patch_sections(stream, {key for pairs in headers.values() for key, _ in pairs})
     except OSError:
         return None
     reads = {}
@@ -118,8 +130,9 @@ def initial_read_requests(context, manifest, full_requests):
     blob_sources = {**versions, "diff-base": left}
     for change in changes:
         path = change["path"]
-        encoded = path.encode("ascii")
-        matching = sections.get(headers[path], [])
+        encoded = path.encode("utf-8")
+        matching = [section for header, pair in headers[path] for section in sections.get(header, [])
+                    if section[1:3] == pair]
         if len(matching) != 1:
             continue
         if not all(matches_blob(source_index, source, path, change, name) for name, source in blob_sources.items()):
@@ -142,11 +155,6 @@ def initial_read_requests(context, manifest, full_requests):
                             "hunk": {"line_start": start, "line_end": end}}
                            for index, (start, end) in enumerate(bounds, 1))
     return planned
-
-
-def patch_header(path):
-    encoded = path.encode("ascii")
-    return b"diff --git a/" + encoded + b" b/" + encoded
 
 
 def matches_blob(index, source, path, change, name):

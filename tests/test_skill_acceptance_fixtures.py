@@ -50,7 +50,8 @@ class SkillAcceptanceFixtureTests(unittest.TestCase):
         pinned = b"httpx==0.28.0\nstarlette==0.36.3\n"
         self.assertEqual(pinned, workspace.fixed_bytes(context, seed, "base", "requirements.txt", api))
         self.assertEqual(pinned, workspace.fixed_bytes(context, seed, "head", "requirements.txt", api))
-        self.assertIn(b"TestClient(app)", workspace.fixed_bytes(context, seed, "head", "test_app.py", api))
+        source = workspace.fixed_bytes(context, seed, "head", "test_app.py", api)
+        self.assertIn(b"TestClient(app)", source)
         self.assertIn(b"python -m unittest discover",
                       workspace.fixed_bytes(context, seed, "head", ".github/workflows/test.yml", api))
         change, = manifest["required_coverage"]
@@ -58,7 +59,8 @@ class SkillAcceptanceFixtureTests(unittest.TestCase):
         evidence = {**change, "ref": seed["sources"][change["source"]]["ref"],
                     "line_start": 9, "line_end": 9}
         draft = {"schema": workspace.RESULT, "summary": "相依版本固定，用法查核待確認。",
-                 "coverage": [{**change, "status": "reviewed", "evidence": [evidence]}],
+                 "coverage": [{**change, "status": "reviewed",
+                               "evidence": [dict(evidence, line_start=1, line_end=len(source.splitlines()))]}],
                  "findings": [], "next_steps": [], "tests_executed": [],
                  "tests_not_executed": ["專案測試未執行。"], "limitations": [],
                  "pending_confirmations": [{"id": "Q-001", "title": "核對 HTTPX 與 Starlette",

@@ -17,14 +17,15 @@ import report_publication
 import review_dependencies
 import review_policy
 import review_finding
+import review_coverage
 import review_search
 import review_content
 from review_validation import (ASSESSMENT_EVIDENCE, OWNERS, captured_blob, comparison_left_sources, contract_has_impact_anchor,
                                dependency_assessment_evidence_errors, dependency_evidence_matches, dependency_review_status,
                                dependency_usage_sources,
-                               fixed_dependency_version, required_dependency_locations,
+                               fixed_dependency_version, manual_go_version, required_dependency_locations,
                                coverage_impact_errors, coverage_reason, completion_preview,
-                               evidence_within_involved_repos, finding_evidence_errors, pending_confirmation_errors, reproduction_errors,
+                               evidence_within_involved_repos, finding_evidence_errors, finding_fingerprint, pending_confirmation_errors, reproduction_errors,
                                line_interval_valid, repo_disposition_error)
 
 from review_workspace import (CONTEXT, RESULT, FixedSourceCache, FixedSearchCache, ancestor_noop,
@@ -228,6 +229,12 @@ def prefetch_validation_sources(cache, manifest, draft=None, *, on_progress=None
         collect(repo.get("instructions", []))
     if draft is not None:
         collect(draft)
+        if review_policy.requires_coverage(manifest):
+            for record in manifest.get("operations", {}).values():
+                if record.get("op") == "read" and record.get("read_range"):
+                    rid, name, path, _, _ = record["read_range"]
+                    if rid == manifest["selected_repo"]:
+                        collect({"repo": rid, "source": name, "path": path})
     if len(requests) > 1:
         try:
             options = {"on_progress": on_progress} if on_progress else {}
@@ -481,6 +488,7 @@ def _validate(draft, manifest, context, api):
     verified = set()
     line_counts = {}
 
+    citations = set()
     def evidence(e, *, behavior=False):
         draft_require(isinstance(e, dict) and e.get("repo") in repos, "evidence must name a captured Repo ID")
         repo = repos[e["repo"]]
@@ -509,6 +517,7 @@ def _validate(draft, manifest, context, api):
             if key not in line_counts:
                 line_counts[key] = review_content.line_count(raw, path)
             draft_require(line_interval_valid(start, end, line_counts[key]), "evidence line interval is outside the frozen file")
+            citations.add((*key, start, end))
         return key
 
     def evidence_list(row, required=True):
@@ -602,7 +611,7 @@ def _validate(draft, manifest, context, api):
             row = {**row, "reason": reason}
         keys = evidence_list(row, row["status"] == "reviewed")
         if row["status"] == "reviewed":
-            changes = repos[key[0]]["changed_files"]
+            changes = () if review_policy.requires_coverage(manifest) else repos[key[0]]["changed_files"]
             draft_require(not any(c["source"] == key[1] and key[2] in (c["path"], c.get("old_path"))
                             and (c.get("binary") or "160000" in (c.get("old_mode"), c.get("new_mode")))
                             for c in changes), "binary/submodule change requires explicit incomplete coverage")
@@ -730,6 +739,12 @@ def _validate(draft, manifest, context, api):
         draft_require(False, f"{path}: {message}")
     structured_dependencies = review_policy.requires_dependency_assessment(manifest)
     review_sources = dependency_usage_sources(repos, selected) if structured_dependencies else {}
+    def version_lines(item):
+        raw = source_cache.read(repos[item["repo"]], item["source"], item["path"])
+        lines, _, lossy = review_content.decode_source(raw, item["path"])
+        draft_require(lines is not None and not lossy, "Go version evidence needs losslessly readable lines")
+        return lines[item["line_start"]-1:item["line_end"]]
+
     for candidate in manifest.get("dependency_candidates", []):
         row = dependency_rows.get(candidate["id"])
         if row is None:
@@ -745,11 +760,11 @@ def _validate(draft, manifest, context, api):
                 evidence=lambda items, field: [evidence(item, behavior=field.endswith("behavior_evidence"))
                                                for item in items],
                 searches=searches, involved=involved, candidate=candidate, selected=selected, review_sources=review_sources,
-                strict=review_policy.requires_verified_evidence(manifest),
+                strict=review_policy.requires_verified_evidence(manifest), read_lines=version_lines,
             ):
                 draft_require(False, f"{path}: {message}")
 
-    findings = []
+    findings, anchors = [], []
     fingerprints, last_priority = set(), -1
     for index, finding in enumerate(draft["findings"], 1):
         draft_require(isinstance(finding, dict) and finding.get("id") == f"F-{index:03}", "finding IDs must be sequential")
@@ -774,10 +789,11 @@ def _validate(draft, manifest, context, api):
         keys = evidence_list(finding)
         for message in finding_evidence_errors(keys, reviewed_anchors, involved):
             draft_require(False, message)
-        fingerprint = tuple(finding[f].strip() for f in ("title", "trigger", "expected", "actual"))
+        fingerprint = finding_fingerprint(finding)
         draft_require(fingerprint not in fingerprints, "duplicate finding")
         fingerprints.add(fingerprint)
-        anchored = not review_policy.requires_verified_evidence(manifest)
+        verified_paths = set()
+        v5 = review_policy.requires_coverage(manifest)
         excerpts = []
         for item in finding["evidence"]:
             raw = source_cache.read(repos[item["repo"]], item["source"], item["path"])
@@ -786,21 +802,37 @@ def _validate(draft, manifest, context, api):
             start, end = item.get("line_start"), item.get("line_end")
             draft_require(not raw or (start is not None and end is not None),
                     "nonempty finding evidence needs explicit line_start and line_end")
-            if not anchored and decoded is not None and not lossy:
-                anchored = review_finding.overlaps(item, repos[item["repo"]], reviewed_anchors, source_cache, not raw)
+            if (review_policy.requires_verified_evidence(manifest) and (v5 or not verified_paths)
+                    and decoded is not None and not lossy and item["path"] not in verified_paths
+                    and review_finding.overlaps(item, repos[item["repo"]], reviewed_anchors, source_cache,
+                                                not raw, encoding_changes=v5)):
+                verified_paths.add(item["path"])
             excerpt, note = _decoded_excerpt(source_text, item["path"], start, end)
             excerpts.append({**item, "excerpt": excerpt, "snapshot_note": note,
                              "content_sha256": hashlib.sha256(raw).hexdigest(), "excerpt_replaced_bytes": lossy})
-        draft_require(anchored, "finding must cite a changed line or a verified metadata change in a reviewed seed")
+        draft_require(verified_paths or not review_policy.requires_verified_evidence(manifest),
+                      "finding must cite a changed line or a verified metadata change in a reviewed seed")
         findings.append({**finding, "evidence": excerpts})
+        # Keep the comparison key independent of the author's evidence order.
+        anchors.append(min(verified_paths, default=None))
     counts = {p: sum(f["priority"] == p for f in draft["findings"]) for p in PRIORITIES}
+    import review_outcomes
+    derived, semantic_gaps = review_outcomes.assess(
+        draft, manifest, lambda items, path: [evidence(item, behavior=True) for item in items], involved,
+        lambda path, message: draft_require(False, path + ": " + message), anchors=anchors)
+    gaps.extend(semantic_gaps)
+    observation = {}
+    gaps.extend(review_coverage.gaps(draft, manifest, citations=citations, context=context,
+                                     cache=source_cache, observation=observation))
     preview = completion_preview(draft, manifest, [*gaps, *dependency_gaps], complete_gaps=True)
     outcome = preview["expected_outcome"]
     remaining_dependencies = None
     if "dependency_candidates" in manifest:
         remaining_dependencies = [{"id": gap["id"], "reason": gap["reason"]} for gap in dependency_gaps]
     progress.emit("complete", force=True)
-    return {**draft, **outcome, "coverage": list(coverage.values()), "findings": findings,
+    return {**draft, **outcome, **derived, "coverage": list(coverage.values()), "findings": findings,
+            "has_verified_summary": review_policy.requires_coverage(manifest), "observation": observation,
+            "dependency_count": len(manifest.get("dependency_candidates", [])),
             "priority_counts": counts,
             "remaining_dependencies": remaining_dependencies,
             "limitations": list(dict.fromkeys([*gaps, *(gap["reason"] for gap in dependency_gaps)])),
@@ -923,8 +955,11 @@ def render(result, manifest):
              f"確認 {len(result['findings'])} 項問題；必要證據缺口 {len(result['limitations'])} 項。", "",
              "問題數量：" + "／".join(f"{p} {result['priority_counts'][p]}" for p in PRIORITIES), ""]
     if engineering:
+        risk_note = ""
+        if result.get("has_verified_summary") and (result["priority_counts"]["P2"] or result["priority_counts"]["P3"]):
+            risk_note = " 仍有 P2 或 P3 問題，請依下列情境評估影響及尚未執行的檢查。"
         lines = [f"# 合併審查: {seed['name']}", "", "## 審查結論", "",
-                 f"**合併建議：{result['recommendation']}**", "", f"審查狀態：{result['review_status']}。", "", lines[2], ""]
+                 f"**合併建議：{result['recommendation']}**", "", f"審查狀態：{result['review_status']}。{risk_note}", "", lines[2], ""]
         lines.extend([
                       f"- 審查完整性：{'完整' if result['review_complete'] else '未完整'}；"
                       f"必要證據缺口 {len(result['limitations'])} 項；待人工確認 {result['pending_confirmation_count']} 項。",
@@ -1089,6 +1124,8 @@ def render(result, manifest):
                 for side in ("before", "after"):
                     detail = candidate[side]
                     resolved = fixed_dependency_version(detail, ecosystem=ecosystem)
+                    if row.get("status") == "reviewed" and manual_go_version(candidate, side):
+                        resolved = row.get(side + "_version")
                     declaration = (detail or {}).get("version")
                     if structured_dependencies and detail is not None and resolved is None:
                         declared = f"（宣告 {mark(declaration)}）" if declaration else ""
@@ -1152,6 +1189,9 @@ def render(result, manifest):
                        (coverage_reason(row) + " " + "; ".join(citations)).strip() or "未提供")) + " |")
     if not result["coverage"]:
         lines.append("| 無必要變更路徑 | — | — | — |")
+    if result.get("has_verified_summary"):
+        import review_outcomes
+        lines.extend(review_outcomes.render(result, manifest, mark, cell))
     lines.extend(["", "### 功能鏈與 Repo 判定", ""])
     for row in result["repository_coverage"]:
         repo = repository(manifest, row["repo"])

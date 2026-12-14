@@ -24,6 +24,8 @@ class QualityControlTests(ReviewFixture):
         context, manifest = self.capture()
         self.assertTrue(manifest["required_merge_views"])
         draft = self.draft(context, manifest)
+        # The final repair is on line 1 and the contract change is on line 2.
+        draft["coverage"][0]["evidence"][0]["line_end"] = 2
         draft.pop("merge_parent_review", None)
         with self.assertRaisesRegex(ValueError, "omits necessary"):
             workspace_report.validate(draft, manifest, context)

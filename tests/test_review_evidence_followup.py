@@ -256,7 +256,7 @@ class EvidenceFollowupTests(ReviewFixture):
         source = {"ref": tree, "tree_sha": tree, "files": [
             dict(path=path, mode="100644", kind="blob", blob_sha=oid) for path, oid in zip(paths, ids)]}
         repo = {"id": "peer", "path": str(self.repo), "sources": {"head": source}}
-        for version in review_policy.SUPPORTED_VERSIONS[:-1]:
+        for version in review_policy.LEGACY_SEARCH_VERSIONS:
             with self.subTest(version=version):
                 cache = workspace.FixedSearchCache(self.root, api, legacy=True)
                 original, public = review_search.evaluate(
@@ -271,7 +271,7 @@ class EvidenceFollowupTests(ReviewFixture):
                     "skipped.dat": b"skippedOnly\n"})
         context, manifest, repo = self.local()
         old = deepcopy(manifest)
-        for version in review_policy.SUPPORTED_VERSIONS[:-1]:
+        for version in review_policy.LEGACY_SEARCH_VERSIONS:
             old.update(review_policy={"version": version}, searches=[])
             for term, status, count in (("UTF16Only", "unresolved", 0), ("shared", "unresolved", 1),
                                         ("plain", "complete", 1), ("needle", "complete", 1),

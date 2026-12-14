@@ -242,11 +242,12 @@ def paging_module(skill):
     return module
 
 
-def worker(skill, repo, destination, interaction_mode="legacy", *, duplicate_count=100, comparison_mode="strict"):
+def worker(skill, repo, destination, interaction_mode="legacy", *, duplicate_count=100, comparison_mode="strict",
+           runtime=None):
     if comparison_mode not in ("strict", "presentation"):
         raise ValueError("unsupported comparison mode")
     destination.mkdir()
-    runtime = repo.parent.parent / "runtimes" / destination.name
+    runtime = runtime or repo.parent.parent / "runtimes" / destination.name
     trace = destination / "trace.jsonl"
     environment = {**os.environ, "GITLAB_WORKSPACE_RUNTIME_DIR": str(repo.parent.parent / "network" / destination.name)}
     context, identifier = None, None

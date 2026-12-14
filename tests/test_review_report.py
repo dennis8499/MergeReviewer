@@ -178,6 +178,9 @@ class ReviewReportTests(ReviewFixture):
         for evidence in draft["coverage"][0]["evidence"]:
             evidence.pop("line_start")
             evidence.pop("line_end")
+        self.assertFalse(workspace_report.validate(draft, manifest, context)["review_complete"])
+        self.assertTrue(workspace.ordered_step(context, manifest, [dict(
+            id="observe", op="read", repo=manifest["selected_repo"], source="head", path="app.py")], api)["complete"])
         self.assertTrue(workspace_report.validate(draft, manifest, context)["review_complete"])
         draft["findings"] = [item]
         for bounds in ({}, {"line_start": 1}, {"line_end": 1}, {"line_start": True, "line_end": 1},
@@ -194,6 +197,8 @@ class ReviewReportTests(ReviewFixture):
     def test_empty_finding_evidence_has_no_invented_lines_or_code(self):
         self.commit("")
         context, manifest = self.capture()
+        self.assertTrue(workspace.ordered_step(context, manifest, [dict(
+            id="removed", op="read", repo=manifest["selected_repo"], source="merge-base", path="app.py")], api)["complete"])
         draft = self.draft(context, manifest)
         item = self.finding(draft)
         item["evidence"][0]["excerpt"] = "untrusted nonempty excerpt"

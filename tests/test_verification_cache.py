@@ -142,6 +142,9 @@ class VerificationCacheTests(ReviewFixture):
         context, manifest = self.capture("--no-fetch", workspace_root=repo, project=repo)
         seed = workspace.repository(manifest, manifest["selected_repo"])
         draft = self.draft(context, manifest)
+        # The three dependency citations below deliberately reuse the last
+        # line. The file-level review covers all four changed lines.
+        draft["coverage"][0]["evidence"][0]["line_end"] = len(new_lock.splitlines())
         citations = [
             {"repo": seed["id"], "source": source, "ref": seed["sources"][source]["ref"],
              "path": path, "line_start": row, "line_end": row}

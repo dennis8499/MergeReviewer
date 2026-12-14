@@ -1,7 +1,9 @@
 """Shared safe decoding and display redaction for captured source content."""
 from __future__ import annotations
 
+from collections import OrderedDict
 from pathlib import PurePosixPath
+import hashlib
 import base64
 import binascii
 import re
@@ -12,7 +14,7 @@ _BINARY_SUFFIXES = {
     ".7z", ".gz", ".bz2", ".xz", ".rar", ".woff", ".woff2", ".ttf", ".otf",
     ".mp3", ".mp4", ".mov", ".avi", ".sqlite", ".db", ".bin", ".dat",
 }
-_MAGIC = (b"MZ", b"\x7fELF", b"\x89PNG\r\n\x1a\n", b"PK\x03\x04", b"\xff\xd8\xff")
+_MAGIC = (b"\x7fELF", b"\x89PNG\r\n\x1a\n", b"PK\x03\x04", b"\xff\xd8\xff")
 _SENSITIVE = re.compile(
     r"(?i)([\"']?\b(?:password|passwd|pwd|token|api[_-]?key|secret|access[_-]?key|"
     r"private[_-]?key|client[_-]?secret|credential|authorization|connection[_-]?string)\b[\"']?"
@@ -79,7 +81,33 @@ def binary_path(path):
     return PurePosixPath(path.replace("\\", "/")).suffix.lower() in _BINARY_SUFFIXES
 
 
-def decode_source(raw: bytes, path: str = "", *, keepends=False) -> tuple[list[str] | None, str | None, bool]:
+class DisplayCache:
+    """One operation only. Never substitute a cached display for checking the source."""
+
+    def __init__(self, limit=32 * 1024 * 1024):
+        self.limit = limit
+        self.size = 0
+        self.items = OrderedDict()
+
+    def display(self, data, path, digest=None):
+        key = (digest or hashlib.sha256(data).hexdigest(), path)
+        if key in self.items:
+            self.items.move_to_end(key)
+            return self.items[key][0]
+        lines, encoding, lossy = decode_source(data, path)
+        shown, redacted = (None, False) if lines is None else redact_lines(lines, path)
+        result = shown, encoding, lossy, redacted
+        # Include per-line/list overhead, especially for files with many blank lines.
+        size = 512 + len(path) * 4 + sum(112 + 4 * len(s) for s in shown or ())
+        if size <= self.limit:
+            while self.size + size > self.limit:
+                self.size -= self.items.popitem(last=False)[1][1]
+            self.items[key] = result, size
+            self.size += size
+        return result
+
+
+def decode_source(raw: bytes, path: str = "", *, keepends=False, pre_v5=False) -> tuple[list[str] | None, str | None, bool]:
     """Return byte-line-aligned text, encoding label, and whether decoding lost data.
 
     UTF-8 and BOM-marked UTF-16 are preferred. Taiwan legacy text is tried as
@@ -87,6 +115,12 @@ def decode_source(raw: bytes, path: str = "", *, keepends=False) -> tuple[list[s
     binary blobs are returned without fabricated text lines.
     """
     if binary_path(path) or any(raw.startswith(magic) for magic in _MAGIC):
+        return None, None, False
+    # "MZ" alone also begins ordinary identifiers. Executables are excluded
+    # by suffix, a NUL in their header or the binary control-byte check.
+    if pre_v5 and raw.startswith(b"MZ"):
+        return None, None, False
+    if not pre_v5 and raw.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
         return None, None, False
     if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
         encoding = "utf-16"
@@ -109,6 +143,9 @@ def decode_source(raw: bytes, path: str = "", *, keepends=False) -> tuple[list[s
         return [line.decode("utf-8", errors="replace") for line in raw.splitlines()], "unknown", True
     # Frozen reads count CR, LF and CRLF, but not Unicode separators.
     if encoding == "utf-16":
+        sample = decoded[:4096]
+        if not pre_v5 and ("\0" in decoded or sum(ord(c) < 9 or 13 < ord(c) < 32 for c in sample) > .05 * len(sample)):
+            return None, None, False
         # Split only on physical CR/LF delimiters. str.splitlines() also treats
         # Unicode separators as lines, which would break Git byte line numbers.
         lines, start = [], 0
@@ -128,6 +165,12 @@ def decode_source(raw: bytes, path: str = "", *, keepends=False) -> tuple[list[s
         if controls / len(sample) > 0.05:
             return None, None, False
     return lines, encoding, False
+
+
+def encoding_only(old_oid, new_oid, lines):
+    """Different non-missing byte strings with identical lossless physical lines."""
+    return (old_oid != new_oid and all(oid and oid.strip("0") for oid in (old_oid, new_oid))
+            and lines[0] is not None and lines[0] == lines[1])
 
 
 def git_aligned(raw, encoding, lines):

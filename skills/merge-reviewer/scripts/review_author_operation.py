@@ -13,7 +13,8 @@ import review_checkpoint
 ROW_KEYS = {"coverage": "change_id", "boundary_reviews": "change_id", "merge_parent_review": "id",
             "repository_coverage": "repo", "impact_coverage": "id", "findings": "id",
             "dependency_reviews": "candidate_id"}
-TEXT_LISTS = {"pending_confirmations", "next_steps", "tests_executed", "tests_not_executed", "limitations", "scope_notes"}
+TEXT_LISTS = {"pending_confirmations", "next_steps", "tests_executed", "tests_not_executed", "limitations", "scope_notes",
+              "behavior_checks", "comparison_reviews"}
 
 
 UPDATE_FIELDS = set(ROW_KEYS) | TEXT_LISTS | {"summary", "replace_findings"}
@@ -80,7 +81,7 @@ def draft_candidate(draft, updates):
         else:
             require(isinstance(values, list), field + " must be an array")
             candidate[field] = values
-    if "replace_findings" in updates:
+    if "replace_findings" in updates or updates.get("findings"):
         _validate_replacement(draft, candidate, updates)
     return candidate
 
