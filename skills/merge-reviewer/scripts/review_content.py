@@ -107,6 +107,17 @@ class DisplayCache:
         return result
 
 
+def binary_controls(raw: bytes) -> bool:
+    """Share the byte-level binary check with fast negative ASCII searches."""
+    sample = raw[:8192]
+    return sum(byte < 9 or 13 < byte < 32 for byte in sample) > .05 * len(sample)
+
+
+def ascii_text(raw: bytes, *, pre_v5=False) -> bool:
+    return (raw.isascii() and b"\0" not in raw and not raw.startswith(_MAGIC)
+            and not (pre_v5 and raw.startswith(b"MZ")) and not binary_controls(raw))
+
+
 def decode_source(raw: bytes, path: str = "", *, keepends=False, pre_v5=False) -> tuple[list[str] | None, str | None, bool]:
     """Return byte-line-aligned text, encoding label, and whether decoding lost data.
 
@@ -159,11 +170,8 @@ def decode_source(raw: bytes, path: str = "", *, keepends=False, pre_v5=False) -
         lines = [line.decode(encoding, errors="strict") for line in raw.splitlines(keepends=keepends)]
         if encoding == "utf-8" and lines:
             lines[0] = lines[0].removeprefix("\ufeff")
-    sample = raw[:8192]
-    if encoding != "utf-16" and sample:
-        controls = sum(byte < 9 or 13 < byte < 32 for byte in sample)
-        if controls / len(sample) > 0.05:
-            return None, None, False
+    if encoding != "utf-16" and binary_controls(raw):
+        return None, None, False
     return lines, encoding, False
 
 

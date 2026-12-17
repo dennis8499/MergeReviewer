@@ -115,8 +115,12 @@ def launch_preflight(args):
     errors, canonical = [], {}
 
     def error(field, exc):
-        errors.append({"code": "launch.invalid-" + field.replace("_", "-"),
-                       "pointer": "/" + field, "message": coordination.safe_error(exc)[:2000]})
+        ownership = isinstance(exc, api.GitCommandError) and "dubious ownership" in exc.stderr.lower()
+        message = coordination.safe_error(exc).split("To add an exception", 1)[0].strip()
+        errors.append({"code": "launch.git-ownership" if ownership else "launch.invalid-" + field.replace("_", "-"),
+                       "pointer": "/" + field, "message": message[:2000],
+                       **({"recovery": "核對已宣告的 Repo 根目錄，只對本次程序加入報錯的確切 safe.directory 路徑。"}
+                          if ownership else {})})
 
     for field in ("workspace", "project", "base", "head"):
         if not isinstance(getattr(args, field, None), str) or not getattr(args, field).strip():
@@ -1266,7 +1270,9 @@ def start(args):
                 pass  # The required full seed is already durable.
             else:
                 focused = {"initial_hunk_reads_file": str(hunk_path), "initial_hunk_read_count": len(hunk_reads)}
+        import review_dependencies
         guide = {"schema": "MergeReviewStart/v1", "request_id": identifier, "runtime_root": str(root),
+                 **review_dependencies.restore_guide(selected, manifest["dependency_candidates"]),
                   "state": "ready", "context_dir": str(context), "draft_path": str(context / "draft.json"),
                   "tool_identity": job["tool_identity"], "no_fetch": inputs["no_fetch"],
                   "review_policy": manifest["review_policy"], "dependency_candidates": manifest["dependency_candidates"],
@@ -1426,6 +1432,8 @@ def batch_artifact_views(root, identifier, requests, *, offset=0):
         results.append(row)
         index += 1
     return {"schema": "MergeReviewArtifactBatch/v1", "request_id": identifier, "results": results,
+            "next_action": ("repair-view" if any("error" in row for row in results)
+                            else "continue-batch" if index < len(requests) else "inspect-results"),
             "complete": index == len(requests), "next_index": index if index < len(requests) else None,
             "view_complete": index == len(requests) and all(
                 row.get("result", {}).get("view_complete") is True for row in results),
@@ -2482,7 +2490,9 @@ def main(argv=None):
         return 3
     except (ValueError, KeyError, IndexError, TypeError, OSError, RuntimeError) as exc:
         print(json.dumps({"error": coordination.safe_error(exc), "request_id": args.request_id,
-                          "terminal": True,
+                          "terminal": args.command != "view",
+                          **({"code": "evidence.view-failed", "session_unchanged": True,
+                              "next_action": "status --summary"} if args.command == "view" else {}),
                           **({"git_coordination": exc.git_coordination} if hasattr(exc, "git_coordination") else {})},
                          ensure_ascii=False), file=sys.stderr)
         return 2

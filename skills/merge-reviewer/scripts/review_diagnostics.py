@@ -417,6 +417,10 @@ def inspect(draft, manifest, *, line_counts=None):
         keys = evidence(finding.get("evidence", []), place + ".evidence")
         for message in finding_evidence_errors(keys, reviewed_anchors, involved):
             add(place + ".evidence", message)
+        if reviewed_anchors.intersection(keys):
+            message = review_finding.anchor_error(manifest, finding, reviewed_anchors)
+            if message:
+                add(place + ".evidence", message)
     pending = draft.get("pending_confirmations", [])
     for path, message in pending_confirmation_errors(pending, expected | required_dependency_locations(manifest)):
         add(path, message)

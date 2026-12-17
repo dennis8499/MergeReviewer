@@ -272,6 +272,8 @@ def execute(root, identifier, state, read_page, limit=LIMIT):
         remaining = len(pending) - len(changes["processed_ids"]) + len(changes["new_pending"])
         blocked_count = len(state["blocked"]) + len(changes["blocked"])
         value = {"schema": BATCH, "request_id": identifier, "results": rows, "paging_delta": changes,
+                 "next_action": ("repair-view" if error or blocked_count else
+                                 "apply-and-continue" if remaining else "apply-and-review"),
                  "complete": len(changes["processed_ids"]) == len(pending),
                  "next_index": len(changes["processed_ids"]) if len(changes["processed_ids"]) < len(pending) else None,
                  "pending_count": remaining, "blocked_count": blocked_count,

@@ -166,7 +166,10 @@ def run_git(
     binary: bool = False,
     env: Mapping[str, str] | None = None,
     input_bytes: bytes | None = None,
+    output_file=None,
 ) -> str | bytes:
+    if output_file is not None and list(args) != ["pack-objects", "--stdout"]:
+        raise ValueError("Only snapshot packing supports streamed output.")
     fetch = bool(args) and args[0] == "fetch"
     command_env = _git_environment(env, allow_fetch=fetch)
     started = time.perf_counter()
@@ -183,7 +186,7 @@ def run_git(
         completed = runner(
             ["git", "-C", str(repo), *args],
             input=input_bytes,
-            stdout=subprocess.PIPE,
+            stdout=output_file if output_file is not None else subprocess.PIPE,
             stderr=subprocess.PIPE,
             check=False,
             env=command_env,
@@ -200,6 +203,8 @@ def run_git(
     if check and completed.returncode != 0:
         stderr = completed.stderr.decode("utf-8", errors="replace")
         raise GitCommandError(args, completed.returncode, stderr)
+    if output_file is not None:
+        return b"" if binary else ""
     if binary:
         return completed.stdout
     return completed.stdout.decode("utf-8", errors="replace")
@@ -276,7 +281,7 @@ def validate_snapshot_pack_path(repo: Path, context: Path, repo_id: str, *, obje
     if base_length + (40 if object_format == "sha1" else 64) <= WINDOWS_MAX_PATH:
         return
     query = ["config", "--type=bool", "--get", "core.longpaths"]
-    # The source writes the pack, and the owned bare repository reads it later.
+    # The owned store still needs to open the final hash-named pack and index.
     for arguments in (query, ["--git-dir", str(snapshot), *query]):
         code, setting, _ = run_git_capture(repo, arguments)
         if code != 0 or setting.strip() != "true":

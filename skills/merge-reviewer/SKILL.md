@@ -25,4 +25,4 @@ metadata:
 
 ## 3. 核對與交付
 
-對帳行為及套件查核，依[報告規則](references/report-style.md)用 `check` 補齊可取得的證據，再用 `finish` 發布。核對收據的完整性與固定 SHA，交付報告、問題及限制。遇到錯誤依[恢復指引](references/session-workflow.md#完成取消與錯誤)續作。
+對帳行為及套件查核，依[報告規則](references/report-style.md)用 `check` 核對變更行引用，補齊可取得的證據，再用 `finish` 發布。核對收據的完整性與固定 SHA，交付報告、問題及限制。遇到錯誤依[恢復指引](references/session-workflow.md#完成取消與錯誤)續作。

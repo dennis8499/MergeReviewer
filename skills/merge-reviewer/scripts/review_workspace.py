@@ -682,6 +682,52 @@ def verify_parent_blobs(context, repo, api):
             [(oid, oid) for oid in objects[start:start + 256]], repo["snapshot"]["object_format"])
 
 
+def _write_pack(api, source, destination, object_ids, object_format, environment):
+    """Keep all temporary files on the snapshot volume, even for uncached peers."""
+    import review_session
+    directory = review_session.filesystem_path(destination) / "objects" / "pack"
+    temporary = directory / ".capture.pack"
+    index = temporary.with_suffix(".idx")
+    reverse = temporary.with_suffix(".rev")
+    length = 20 if object_format == "sha1" else 32
+    try:
+        with temporary.open("xb") as stream:
+            api.run_git(source, ["pack-objects", "--stdout"], output_file=stream,
+                        input_bytes=("\n".join(sorted(object_ids)) + "\n").encode("ascii"),
+                        env=environment)
+        with temporary.open("rb") as stream:
+            require(stream.read(4) == b"PACK" and temporary.stat().st_size >= 12 + length,
+                    "snapshot.invalid-pack: truncated or invalid Git pack")
+            stream.seek(-length, os.SEEK_END)
+            checksum = stream.read(length).hex()
+        # Run indexing inside the new bare repo. Never borrow preview or live objects.
+        indexed = api.run_git(destination, ["index-pack", "-o", "objects/pack/.capture.idx",
+                                            "objects/pack/.capture.pack"],
+                              env={"GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1"})
+        require(indexed.strip() == checksum, "snapshot.invalid-pack: Git index checksum mismatch")
+        for path in (temporary, reverse, index):
+            if path != reverse or path.exists():
+                os.replace(path, directory / ("snapshot-" + checksum + path.suffix))
+    except (OSError, api.GitCommandError) as exc:
+        import errno
+        detail = str(exc).lower()
+        number = getattr(exc, "errno", None)
+        if number == errno.EXDEV or "improper link" in detail or "cross-device" in detail:
+            category = "cross-device"
+        elif number == errno.ENAMETOOLONG or getattr(exc, "winerror", None) == 206 or "too long" in detail:
+            category = "path-too-long"
+        elif isinstance(exc, PermissionError) or "permission denied" in detail or "access is denied" in detail:
+            category = "permission-denied"
+        elif isinstance(exc, api.GitCommandError) and exc.args_list[0] == "index-pack":
+            category = "invalid-pack"
+        else:
+            category = "pack-failed"
+        raise api.ReviewContextError(f"snapshot.{category}: {exc}") from exc
+    finally:
+        for path in (temporary, index, reverse):
+            path.unlink(missing_ok=True)
+
+
 def _seal_snapshot(context: Path, repo: dict, api, *, tree_cache=None, extra_commit_objects=()):
     """Pack complete captured trees, without copying unrelated commit history."""
     source_repo = Path(repo["path"])
@@ -720,8 +766,7 @@ def _seal_snapshot(context: Path, repo: dict, api, *, tree_cache=None, extra_com
         validate_commit_path(bodies, extra, object_format)
         object_ids.update(extra)
     # A normal pack includes its delta bases; no thin pack, alternates or hardlinks.
-    api.run_git(source_repo, ["pack-objects", str(destination / "objects/pack/snapshot")],
-                input_bytes=("\n".join(sorted(object_ids)) + "\n").encode("ascii"), env=pack_environment)
+    _write_pack(api, source_repo, destination, object_ids, object_format, pack_environment)
     repo["snapshot"] = {"policy": SNAPSHOT_POLICY, "git_dir": relative,
                         "captured_at": datetime.now(timezone.utc).isoformat(), "object_format": object_format}
     write_snapshot_refs(context, repo)
@@ -1119,6 +1164,9 @@ def build(args, api) -> dict:
     manifest["review_policy"] = {"version": review_policy.VERSION}
     if review_policy.requires_coverage(manifest):
         manifest["coverage_requirements"] = review_coverage.capture(context, manifest, api, blob_sizes=selected_sizes)
+        if active and manifest["required_coverage"]:
+            import review_finding
+            manifest["finding_anchors"] = review_finding.capture_index(context, manifest, selected, api, selected_sizes)
     if getattr(args, "_comparison_base", None):
         manifest["comparison_base"] = args._comparison_base
     manifest["dependency_candidates"] = review_dependencies.candidates(context, manifest, api)

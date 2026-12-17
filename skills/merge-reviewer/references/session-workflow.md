@@ -4,6 +4,8 @@ Session 命令使用安裝套件的 `scripts/review_session.py`。工作台沿�
 
 ## 開始與恢復
 
+PowerShell 以 `Get-Content -Raw -Encoding UTF8 -LiteralPath $file` 讀取文件。遇到 `launch.git-ownership`，依[確切路徑修復](review-rules.md#確切-repo-的-ownership-修復)核對執行身分及工作區。工作台回報 `launch.runtime-not-writable` 時核對拒絕寫入的路徑，修復權限後沿用原輸入檔、摘要與 request。
+
 自 v4 起將搜尋格式 `git-grep-z/v1` 固定在 `review_policy.search_format`，重播時沿用擷取時的解碼規則。新版 v5 在 `review_policy.capture_format` 保存 `review-coverage/v2`。缺少此標記的開發版 v5 請求須用原套件續作或重新擷取。若收到 `use-original-helper`，請保留舊請求，不要修改 manifest 或混用不同格式的紀錄。
 
 ~~~powershell
@@ -33,6 +35,10 @@ python "<skill-dir>/scripts/review_session.py" schema --operation author
 
 ## Artifact 續讀
 
+從根節點檢視時省略 `--pointer`，避免 PowerShell 遺失空參數。分頁回應有 `next_action` 時，依 `apply-and-continue` 套用本批結果並續讀，`apply-and-review` 則保存最後一批並核對判斷。遇 `repair-view` 先保留已取得的頁面，再修正出錯位置。唯讀檢視失敗且 `session_unchanged=true` 時沿用原請求查 `status --summary`，按診斷修復。
+
+混合編碼搜尋有 `search_scope` 時，核對可驗證命中、可驗證無命中數及 `unresolved_files` 的路徑、編碼和 blob。只沿可靠命中追查，另查無法解碼的檔案是否涉及契約。即使可靠命中為零，也不能把未解決的範圍判為無影響。
+
 查閱舊版搜尋或 patch 時，若收到檢視版本不相容的提示，請用新操作 ID 重新查閱。v1–v3 搜尋只顯示可對應原生紀錄的命中，無法完整對應時會標為 `unresolved`。父提交補丁可顯示凍結的中間合併內容，finding 仍須引用最終變更的固定證據。
 
 用啟動回應的 `review_policy.artifact` 讀固定準則。一般 `view` 可用 `--artifact <id> --pointer /rules`。遇到 `paging_requests_file` 原樣傳回 `view --requests-file`，逐次保存續頁狀態。批次、舊版 continuation 與已讀管理見[分頁指引](paging-workflow.md)。需要唯讀查詢時可用工作台的 `view`，或在有 `read_only_inspection` 的版本加 `--read-only`。
@@ -44,11 +50,11 @@ python "<skill-dir>/scripts/review_session.py" check --runtime-root "<runtime>" 
 python "<skill-dir>/scripts/review_session.py" finish --runtime-root "<runtime>" --request-id "<id>"
 ~~~
 
-`check` 先回傳 `expected_outcome` 與 `blocking_gaps`。針對可修正缺口補證據或草稿，再重跑 `check`。必要來源確實無法取得時，`finish` 可發布保留缺口的報告。`finish` 重驗固定來源；以其收據的 `review_outcome` 判斷完整性。
+`check` 先回傳 `expected_outcome` 與 `blocking_gaps`。新快照可依預存差異行段指出未命中變更的 finding。核對建議位置與根因，補上最短有效行段後重跑 `check`。無法可靠對齊的編碼仍由 `finish` 重驗固定來源。必要來源確實無法取得時，可發布保留缺口的報告。以收據的 `review_outcome` 判斷完整性。
 
 - Exit 0 保存了報告；`cleanup_pending=true` 時沿同一 ID 完成清理。
 - Exit 3 依診斷續讀、修稿或修復輸出位置，然後重試同一操作。
-- Exit 2 回報終止診斷。若保存了 render 錯誤，可由 status／唯讀 view 查閱並用 `cancel` 清理。主動放棄請求使用同一 ID 的 `cancel`。
+- Exit 2 先核對 `terminal` 與 `session_unchanged`。檢視參數錯誤可修正後續讀。若保存了 render 錯誤，可由 status／唯讀 view 查閱並用 `cancel` 清理。主動放棄請求使用同一 ID 的 `cancel`。
 
 ## 刪除契約與影響圖
 

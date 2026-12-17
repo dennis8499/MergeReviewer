@@ -225,6 +225,9 @@ class EvidenceFollowupTests(ReviewFixture):
     def test_r06_prefetched_executable_mode_survives_another_alias_with_the_same_blob(self):
         git(self.repo, "config", "core.filemode", "false")
         git(self.repo, "switch", "main")
+        # The initial checkout may have used the host's core.autocrlf=true.
+        # Recreate its bytes under the fixture's explicit config before changing mode.
+        git(self.repo, "checkout-index", "-f", "--", "app.py")
         git(self.repo, "update-index", "--chmod=+x", "app.py")
         git(self.repo, "commit", "-m", "executable ancestor")
         git(self.repo, "branch", "-f", "feature", "HEAD")

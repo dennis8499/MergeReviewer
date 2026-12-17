@@ -748,6 +748,39 @@ def candidates(context, manifest, api, *, cache=None):
     return [{"id": f"D-{index:04}", **row} for index, row in enumerate(result, 1)]
 
 
+def restore_guide(repo, candidates):
+    """Point to fixed inputs and group upstream lookups without inferring a restore."""
+    nuget = [row for row in candidates if row.get("ecosystem") == "nuget"]
+    if not nuget:
+        return {}
+    groups, sources = {}, {}
+    for row in nuget:
+        for side in ("before", "after"):
+            version = (row.get(side) or {}).get("version")
+            if row.get("package") and version:
+                key = (row["package"].casefold(), version)
+                ids = groups.setdefault(key, [])
+                if row["id"] not in ids:
+                    ids.append(row["id"])
+    for name in sorted({name for row in nuget for name in row.get("sources", [])}):
+        source = repo["sources"][name]
+        paths = []
+        for item in source["files"]:
+            if item["kind"] != "blob":
+                continue
+            path = PurePosixPath(item["path"].casefold())
+            if (path.name in {"packages.lock.json", "nuget.config", "directory.packages.props",
+                              "directory.build.props", "directory.build.targets", "project.assets.json",
+                              ".gitlab-ci.yml", "azure-pipelines.yml", "global.json"}
+                    or path.name.startswith("packages.") and path.name.endswith(".lock.json")
+                    or str(path).startswith(".github/workflows/") and path.suffix in {".yaml", ".yml"}):
+                paths.append(item["path"])
+        sources[name] = {"ref": source["ref"], "paths": sorted(paths)}
+    return {"nuget_restore": {"fixed_inputs": sources, "upstream_lookups": [
+        {"package": package, "version": version, "candidate_ids": ids}
+        for (package, version), ids in groups.items()]}}
+
+
 def verify(context, manifest, api, *, cache=None):
     if "dependency_candidates" in manifest and candidates(context, manifest, api, cache=cache) != manifest.get("dependency_candidates"):
         raise ValueError("Frozen dependency candidates differ from the captured Git files")

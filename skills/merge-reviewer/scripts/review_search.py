@@ -83,7 +83,10 @@ def _scan(cache, repo, name, queries, *, legacy=False, pre_v5=False):
     ref = repo["sources"][name]["ref"]
     matches = {term: ([], [], {} if legacy else set()) for term in queries}
     literal_bytes = [term.encode("utf-8") for term in queries]
-    lossy = False
+    uncertain_files, scanned = [], 0
+    # The cache is owned by one frozen search pass. The publication pass starts empty.
+    if not hasattr(cache, "_text_index"):
+        cache._text_index, cache._text_bytes = {}, 0
     for entries, directory, env in _batches(cache, repo, name):
         if active := review_coordinator.ACTIVE.get():
             active.check()
@@ -94,13 +97,26 @@ def _scan(cache, repo, name, queries, *, legacy=False, pre_v5=False):
         for path, oid in entries:
             data = bodies[oid]
             if data.isascii() and not any(token in data for token in literal_bytes):
+                scanned += int(review_content.ascii_text(data, pre_v5=pre_v5))
                 continue
-            lines, encoding, uncertain = review_content.decode_source(data, path, pre_v5=pre_v5)
-            lossy |= uncertain
-            if lines is None or uncertain:
+            key = (oid, path, pre_v5)
+            saved = cache._text_index.get(key)
+            if saved is None:
+                lines, encoding, uncertain = review_content.decode_source(data, path, pre_v5=pre_v5)
+                numbers = review_content.git_line_numbers(data, encoding, lines) if lines and not uncertain else []
+                cost = 4 * len(data) + 160 * len(lines or ()) + len(path) * 4 + 512
+                if cache._text_bytes + cost <= 8 * 1024 * 1024:
+                    cache._text_index[key] = lines, encoding, uncertain, numbers
+                    cache._text_bytes += cost
+            else:
+                lines, encoding, uncertain, numbers = saved
+            if uncertain:
+                uncertain_files.append({"path": path, "encoding": encoding, "blob": oid})
                 continue
+            if lines is None:
+                continue
+            scanned += 1
             shown = None
-            numbers = review_content.git_line_numbers(data, encoding, lines)
             for term, (raw, visible, native_locations) in matches.items():
                 for number, line in enumerate(lines, 1):
                     if term not in line:
@@ -117,7 +133,7 @@ def _scan(cache, repo, name, queries, *, legacy=False, pre_v5=False):
                             native_locations.add(location)
                     raw.append(prefix + line)
                     visible.append(prefix + shown[number - 1])
-    return {term: (*rows, lossy) for term, rows in matches.items()}
+    return {term: (*rows, uncertain_files, scanned) for term, rows in matches.items()}
 
 
 def _legacy_display(cache, source, matches, locations, shown):
@@ -183,7 +199,8 @@ def evaluate(cache, manifest, repo, name, query, *, replay=False):
     if query not in decoded:
         queries = cache.terms.pop(key[:2], set()) | {query}
         decoded.update(_scan(cache, repo, name, queries, legacy=not strict, pre_v5=pre_v5))
-    raw, shown, locations, lossy = decoded[query]
+    raw, shown, locations, uncertain_files, scanned = decoded[query]
+    lossy = bool(uncertain_files)
     # A text-like binary suffix or magic may have been skipped. Never turn a
     # positive native hit into a completed negative search.
     if strict:
@@ -197,6 +214,11 @@ def evaluate(cache, manifest, repo, name, query, *, replay=False):
               "sensitive_values_redacted": shown != raw, "lossy": lossy, "display_policy": DISPLAY}
     if incomplete:
         public["incomplete"] = True
+    if lossy and not pre_v5:
+        hits = len({location[0] for location in locations})
+        public["search_scope"] = {"verified_hit_files": hits, "verified_no_hit_files": max(0, scanned - hits),
+                                  "unresolved_files": uncertain_files, "query": query}
+        original["search_scope"] = public["search_scope"]
     return original, public
 
 

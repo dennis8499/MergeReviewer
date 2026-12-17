@@ -62,6 +62,92 @@ def _comparison(repo, cache):
     return (before, after, *cache.comparisons[key])
 
 
+def capture_index(context, manifest, repo, api, sizes):
+    """Index only the actual target comparison. This is a precheck, never a receipt."""
+    from io import BytesIO
+    from review_workspace import FixedSourceCache, evidence_repository, source_environment, SPAN_FLAGS
+    from review_coverage import _patch_blocks, _batches
+    cache = FixedSourceCache(context, api)
+    left, right, removed, added = _comparison(repo, cache)
+    sources = repo["sources"]
+    raw = api.run_git(evidence_repository(context, repo),
+                      ["diff", *api.DIFF_FLAGS, *SPAN_FLAGS, "--full-index", "--find-renames", "--find-copies",
+                       sources[left]["ref"], sources[right]["ref"], "--"],
+                      binary=True, env=source_environment(context, repo, sources[right], api))
+    blocks = _patch_blocks(BytesIO(raw))
+    del raw
+    rows = []
+    for row in [*added.values(), *(r for r in removed.values() if r["status"].startswith("D"))]:
+        old_path, path = row["old_path"] or row["path"], row["path"]
+        old = _entry(cache, repo, left, old_path)
+        new = _entry(cache, repo, right, path)
+        if not (old or new):
+            continue
+        rows.append(dict(row, source=right, old_blob=(old or {}).get("blob_sha"),
+                         new_blob=(new or {}).get("blob_sha")))
+    result = {}
+    for batch, _ in _batches(rows, sizes or {}):
+        cache = FixedSourceCache(context, api)
+        pending = [(name, path) for row in batch for name, path, oid in (
+            (left, row["old_path"] or row["path"], row["old_blob"]), (right, row["path"], row["new_blob"]))
+            if oid and row["old_blob"] and row["new_blob"] and row["old_blob"] != row["new_blob"]
+            and not review_content.binary_path(path)]
+        cache.prefetch(manifest, [dict(repo=repo["id"], source=name, path=path) for name, path in pending])
+        for row in batch:
+            a, b = row["old_path"] or row["path"], row["path"]
+            old, new = row["old_blob"], row["new_blob"]
+            spans = None
+            if old and new and old != new and (old, new) in blocks:
+                # Coordinates in the Git patch are safe only on LF-aligned, lossless text.
+                for name, path in ((left, a), (right, b)):
+                    if review_content.binary_path(path):
+                        break
+                    data = cache.read(repo, name, path)
+                    lines, enc, lossy = review_content.decode_source(data, path, keepends=True)
+                    if lines is None or lossy or not review_content.git_aligned(data, enc, lines):
+                        break
+                else:
+                    spans = blocks[old, new] or None
+            for side, name, path, oid in ((0, left, a, old), (2, right, b, new)):
+                if not oid or (side == 0 and row["status"].startswith("C")):
+                    continue
+                # New/deleted files and metadata-only changes accept a path anchor.
+                ranges = [[h[side], h[side] + h[side + 1] - 1] for h in spans or () if h[side + 1]]
+                if spans is None and old and new and old != new:
+                    ranges = None  # Unaligned/encoding-only changes require the independent full check.
+                elif not spans or (not ranges and not cache.read(repo, name, path)):
+                    ranges = "file"
+                entry = _entry(cache, repo, name, path)
+                for label in (("base", "merge-base") if side == 0 else dict.fromkeys((name, "head"))):
+                    if label in sources and entry == _entry(cache, repo, label, path):
+                        result.setdefault(label, {})[path] = ranges
+    return result
+
+
+def anchor_error(manifest, finding, reviewed):
+    index = manifest.get("finding_anchors")
+    if index is None or not review_policy.requires_coverage(manifest):
+        return
+    suggestions = []
+    for item in finding.get("evidence") or []:
+        if not isinstance(item, dict):
+            continue
+        repo, name, path = (item.get(k) for k in ("repo", "source", "path"))
+        if not all(isinstance(x, str) for x in (repo, name, path)) or repo != manifest["selected_repo"]:
+            continue
+        ranges = index.get(name, {}).get(path, [])
+        start, end = item.get("line_start"), item.get("line_end")
+        if (repo, name, path) in reviewed and (ranges is None or ranges == "file" or (
+                type(start) is int and type(end) is int and any(start <= b and end >= a for a, b in ranges))):
+            return
+        for label, paths in index.items():
+            available = paths.get(path)
+            if available:
+                suggestions.append(f"{label}/{path} {available[:3]}")
+    return "finding must cite a changed line or a verified metadata change in a reviewed seed: " + (
+        ", ".join(dict.fromkeys(suggestions))[:850] or "check the frozen target comparison")
+
+
 def git_spans(patch):
     return [tuple(int(value or 1) for value in hunk) for hunk in _HUNK.findall(patch)]
 

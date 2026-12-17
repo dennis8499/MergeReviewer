@@ -1072,16 +1072,21 @@ def render(result, manifest):
     if result.get("pending_confirmations"):
         lines.extend(["### 待人工確認", "",
                       f"共 {result['pending_confirmation_count']} 項，未列為已確認問題或計入 P0–P3；完成核對前不視為通過。", ""])
+        shared_questions = {}
         for item in result["pending_confirmations"]:
             changes = "、".join(repository(manifest, row["repo"])["name"] + "/" + row["path"]
                                for row in item["related_changes"])
             if candidate := candidates.get(item.get("dependency_candidate_id")):
                 dependency_questions[candidate["id"]] = item["id"]
                 lines.extend([f'<a id="pending-{item["id"]}"></a>', ""])
-            lines.extend([f"### {item['id']}｜{item['title']}", "",
-                          f"- 關聯變更：{changes}", f"- 待確認原因：{item['reason']}",
-                          f"- 缺少證據：{item['missing_evidence']}",
-                          f"- 確認方式：{item['verification']}（{item['owner']}）"])
+            lines.extend([f"### {item['id']}｜{item['title']}", "", f"- 關聯變更：{changes}"])
+            key = tuple(item[k] for k in ("reason", "missing_evidence", "verification", "owner"))
+            first = shared_questions.setdefault(key, item["id"]) if candidate else item["id"]
+            if first != item["id"]:
+                lines.append(f"- 待確認原因、缺少證據及確認方式同 [{first}](#pending-{first})。")
+            else:
+                lines.extend([f"- 待確認原因：{item['reason']}", f"- 缺少證據：{item['missing_evidence']}",
+                              f"- 確認方式：{item['verification']}（{item['owner']}）"])
             if candidate:
                 identifier = candidate["id"]
                 lines.append(f"- 套件候選：[{identifier}](#dependency-{identifier}) {dependency_label(candidate)}")
