@@ -1,10 +1,13 @@
 """The acceptance matrix must not manufacture passing model results."""
 import hashlib
+from io import BytesIO
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest import mock
+from zipfile import ZipFile, ZIP_DEFLATED
 
 from tests import merge_acceptance_matrix as matrix
 
@@ -28,6 +31,8 @@ class MergeAcceptanceMatrixTests(unittest.TestCase):
             skill = self.root / "skills" / variant
             skill.mkdir(parents=True)
             (skill / "SKILL.md").write_text(variant, encoding="utf-8")
+            (skill / "VERSION").write_text("test-baseline" if variant == "baseline" else "0.1.0",
+                                           encoding="utf-8")
         baseline_hash = matrix.skill_digest(self.root / "skills/baseline")
         patcher = mock.patch.object(matrix, "BASELINE_SKILL_SHA256", baseline_hash)
         patcher.start()
@@ -41,14 +46,16 @@ class MergeAcceptanceMatrixTests(unittest.TestCase):
         wrapper = self.root / "tools/agent_trace_cli.py"
         wrapper.parent.mkdir(parents=True)
         wrapper.write_text("# frozen test wrapper\n", encoding="utf-8")
-        method = {"models": list(matrix.MODELS), "reasoning": matrix.REASONING,
+        method = {"profile": "full", "models": list(matrix.MODELS), "reasoning": matrix.REASONING,
                   "speed_model": matrix.SPEED_MODEL, "baseline_revision": matrix.BASELINE_REVISION,
                   "baseline_version": matrix.BASELINE_VERSION, "large_ratio_limit": .90,
                   "scenario_ratio_limit": 1.05, "single_ratio_limit": 1.05, "paired_repeats": 5,
                   "quality_repeats": matrix.QUALITY_REPEATS,
                   "fresh_agents": True, "sequential": True, "oracle_visible_to_reviewers": False,
-                  "files_per_repo": 1000, "skill_hashes": {variant: matrix.skill_digest(self.root / "skills" / variant)
-                                                            for variant in ("baseline", "candidate")},
+                  "files_per_repo": 1000,
+                  "skill_hashes": {variant: matrix.skill_digest(self.root / "skills" / variant)
+                                   for variant in ("baseline", "candidate")},
+                  "candidate_source_sha256": matrix.skill_digest(self.root / "skills" / "candidate"),
                   "trace_wrapper_sha256": hashlib.sha256(wrapper.read_bytes()).hexdigest()}
         matrix.save(self.root / "schedule.json", {"schema": "MergeReviewerAcceptanceMatrix/v1", "jobs": self.jobs,
                                                    "method": method})
@@ -64,7 +71,11 @@ class MergeAcceptanceMatrixTests(unittest.TestCase):
             report.write_text("Synthetic audit test report.\n", encoding="utf-8")
             elapsed = 100 if job["variant"] != "candidate" else (104 if job["scenario"] == "single" else 80)
             request = directory / "public-request.json"
-            matrix.save(request, {"run_id": job["id"], "model": job["model"], "reasoning": job["reasoning"]})
+            skill = (self.root / "skills" / job["variant"] if job["variant"] != "no-skill" else None)
+            matrix.save(request, {"run_id": job["id"], "model": job["model"], "reasoning": job["reasoning"],
+                                  "acceptance_profile": "full", "skill_dir": str(skill) if skill else None,
+                                  "skill_sha256": matrix.skill_digest(skill) if skill else None,
+                                  "codex_home": None})
             request_hash = hashlib.sha256(request.read_bytes()).hexdigest()
             matrix.save(directory / "started.json", {"schema": "MergeReviewerAcceptanceStart/v1",
                 "run_id": job["id"], "request_sha256": request_hash, "started_at_unix": 1000,
@@ -93,6 +104,109 @@ class MergeAcceptanceMatrixTests(unittest.TestCase):
 
     def row(self, **conditions):
         return next(job for job in self.jobs if all(job[key] == value for key, value in conditions.items()))
+
+    def prepare_smoke(self):
+        root = self.root / "smoke-run"
+        return matrix._prepare(root, self.root / "skills/baseline", self.root / "skills/candidate",
+                              files_per_repo=1, baseline_revision=matrix.BASELINE_REVISION), root
+
+    def fill_smoke(self, root):
+        schedule = matrix.validated_schedule(root)
+        for job in schedule["jobs"]:
+            matrix.prepare_run(root, job["id"])
+            matrix.start_run(root, job["id"])
+            directory = root / "runs" / job["id"]
+            report = directory / "reports" / "review.md"
+            report.parent.mkdir(parents=True)
+            report.write_text("Synthetic smoke report.\n", encoding="utf-8")
+            matrix.complete_run(root, job["id"], report, actual_model=job["model"],
+                                actual_reasoning=job["reasoning"])
+            audit = root / f"{job['id']}-audit.json"
+            matrix.save(audit, {
+                "semantic": {"passed": True, "observations": ["Independent smoke assessment."],
+                             "dimensions": {key: True for key in matrix.DIMENSIONS[job["case"]]}},
+                "mechanical_checks": {key: True for key in matrix.CHECKS}})
+            matrix.save_audit(root, job["id"], audit)
+
+    def test_smoke_profile_is_six_candidate_only_cases(self):
+        jobs = matrix.jobs("smoke")
+        self.assertEqual(list(matrix.SMOKE_CASES), [job["case"] for job in jobs])
+        self.assertEqual(6, len(jobs))
+        self.assertTrue(all(job["phase"] == "quality" and job["variant"] == "candidate" and
+                            job["model"] == matrix.MODELS[0] and job["reasoning"] == "high" and
+                            job["repeat"] == 1 for job in jobs))
+        self.assertEqual([], [job for job in jobs if job["phase"] == "speed"])
+
+    def test_smoke_profile_installs_candidate_archive_into_isolated_codex_home(self):
+        _, root = self.prepare_smoke()
+        schedule = matrix.validated_schedule(root)
+        request = matrix.prepare_run(root, "run-001")
+        installed = root / "runtime/codex-home/skills/merge-reviewer"
+        self.assertEqual("smoke", schedule["method"]["profile"])
+        self.assertEqual(str(installed), request["skill_dir"])
+        self.assertEqual(str(root / "runtime/codex-home"), request["codex_home"])
+        self.assertEqual(matrix.skill_digest(installed), schedule["method"]["skill_hashes"]["candidate"])
+        self.assertIsNotNone(schedule["method"]["candidate_package_sha256"])
+        second = matrix.prepare_run(root, "run-002")
+        self.assertEqual(request["codex_home"], second["codex_home"])
+        self.assertNotEqual(request["workspace"], second["workspace"])
+
+    def test_smoke_profile_requires_every_semantic_audit_and_reports_case_results(self):
+        _, root = self.prepare_smoke()
+        self.fill_smoke(root)
+        result = matrix.evaluate(root)
+        self.assertTrue(result["model_gates_passed"])
+        self.assertEqual("Codex CLI", result["provider"])
+        self.assertEqual(matrix.SMOKE_MODEL, result["model"])
+        self.assertEqual(matrix.REASONING, result["reasoning"])
+        self.assertEqual(set(matrix.SMOKE_CASES), set(result["cases"]))
+        self.assertTrue(all(case["audited"] and case["passed"] for case in result["cases"].values()))
+        self.assertTrue(all(case["completed_at_utc"].endswith("Z") for case in result["cases"].values()))
+        self.assertNotIn("speed_gate", result)
+
+        missing_audit = root / "runs" / "run-001" / "audit.json"
+        missing_audit.unlink()
+        result = matrix.evaluate(root)
+        self.assertFalse(result["model_gates_passed"])
+        self.assertFalse(result["cases"][matrix.SMOKE_CASES[0]]["audited"])
+
+    def test_smoke_profile_rejects_modified_candidate_archive(self):
+        _, root = self.prepare_smoke()
+        schedule = matrix.read(root / "schedule.json")
+        package = root / schedule["method"]["candidate_package"]
+        package.write_bytes(package.read_bytes() + b"tampered")
+        with self.assertRaisesRegex(ValueError, "Installed smoke package"):
+            matrix.validated_schedule(root)
+
+    def test_smoke_profile_rejects_archive_content_that_differs_from_candidate_source(self):
+        _, root = self.prepare_smoke()
+        schedule_path = root / "schedule.json"
+        schedule = matrix.read(schedule_path)
+        package = root / schedule["method"]["candidate_package"]
+        rewritten = BytesIO()
+        with ZipFile(package) as source, ZipFile(rewritten, "w", compression=ZIP_DEFLATED) as target:
+            for name in source.namelist():
+                content = source.read(name)
+                if name == "merge-reviewer/SKILL.md":
+                    content += b"\nPackage-only change.\n"
+                target.writestr(name, content)
+        package.write_bytes(rewritten.getvalue())
+        schedule["method"]["candidate_package_sha256"] = hashlib.sha256(package.read_bytes()).hexdigest()
+        matrix.save(schedule_path, schedule)
+        with self.assertRaisesRegex(ValueError, "candidate source or installed skill"):
+            matrix.validated_schedule(root)
+
+    def test_smoke_summary_exits_nonzero_when_any_case_fails(self):
+        output = self.root / "smoke-summary.json"
+        failed = {"schema": "MergeReviewerAcceptanceSmokeResult/v1", "profile": "smoke",
+                  "model_gates_passed": False}
+        with mock.patch.object(sys, "argv", ["merge_acceptance_matrix", "summarize",
+                                              "--root", str(self.root), "--output", str(output)]), \
+                mock.patch.object(matrix, "evaluate", return_value=failed):
+            with self.assertRaises(SystemExit) as error:
+                matrix.main()
+        self.assertEqual(1, error.exception.code)
+        self.assertTrue(output.is_file())
 
     def test_schedule_has_all_three_models_conditions_and_fixed_pairs(self):
         expected = (len(matrix.MODELS) * len(matrix.VARIANTS) * sum(matrix.QUALITY_REPEATS.values())
@@ -137,7 +251,9 @@ class MergeAcceptanceMatrixTests(unittest.TestCase):
         job = self.row(phase="quality", model=matrix.MODELS[0], variant="no-skill", case="p0")
         directory = self.root / "runs" / job["id"]
         matrix.save(directory / "public-request.json", {"run_id": job["id"], "model": job["model"],
-                                                          "reasoning": job["reasoning"]})
+                                                          "reasoning": job["reasoning"],
+                                                          "acceptance_profile": "full", "skill_dir": None,
+                                                          "skill_sha256": None, "codex_home": None})
         with mock.patch.object(matrix.time, "time", return_value=1000), \
                 mock.patch.object(matrix.time, "monotonic", return_value=100):
             matrix.start_run(self.root, job["id"])
@@ -288,7 +404,11 @@ class MergeAcceptanceMatrixTests(unittest.TestCase):
         job = self.row(phase="speed", scenario="mixed", variant="candidate", repeat=1)
         directory = self.root / "runs" / job["id"]
         matrix.save(directory / "public-request.json", {"run_id": job["id"], "model": job["model"],
-                                                          "reasoning": job["reasoning"]})
+                                                          "reasoning": job["reasoning"],
+                                                          "acceptance_profile": "full",
+                                                          "skill_dir": str(self.root / "skills/candidate"),
+                                                          "skill_sha256": matrix.skill_digest(self.root / "skills/candidate"),
+                                                          "codex_home": None})
         with mock.patch.object(matrix.time, "time", return_value=1000), \
                 mock.patch.object(matrix.time, "monotonic", return_value=100):
             matrix.start_run(self.root, job["id"])

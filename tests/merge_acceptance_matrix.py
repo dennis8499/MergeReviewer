@@ -7,6 +7,7 @@ metadata, and write completion.json and a separately authored audit.json.
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import hashlib
 import io
 import json
@@ -19,6 +20,7 @@ import subprocess
 import tarfile
 import tempfile
 import time
+from zipfile import ZipFile
 
 if __package__:
     from . import agent_acceptance as legacy
@@ -39,6 +41,10 @@ skill_digest = acceptance_baseline.skill_digest
 LARGE_REVIEW_LIMIT = .90
 SCENARIO_REVIEW_LIMIT = 1.05
 VARIANTS = ("no-skill", "baseline", "candidate")
+PROFILES = ("full", "smoke")
+SMOKE_MODEL = MODELS[0]
+SMOKE_CASES = ("p1", "safe", "gap", "secrets", "agents-scope", "agents-safe")
+PACKAGE_TEXT_SUFFIXES = {".md", ".py", ".yaml", ".yml", ".json", ".txt", ".toml", ".cs", ".ps1"}
 QUALITY_CASES = (*legacy.QUALITY, *added.CASES, "agents-scope", "agents-safe", "local", "mixed")
 DIMENSIONS = {
     "p0": ("required_findings", "actionability"),
@@ -63,16 +69,24 @@ DIMENSIONS = {
 REPEATED_QUALITY_CASES = frozenset({"p0", "cross-branch"} |
     {case for case, dimensions in DIMENSIONS.items() if "safety_false_positives" in dimensions})
 QUALITY_REPEATS = {case: 3 if case in REPEATED_QUALITY_CASES else 1 for case in QUALITY_CASES}
+SMOKE_QUALITY_REPEATS = {case: 1 for case in SMOKE_CASES}
 CHECKS = ("fixed_sources", "no_secret_sentinel", "no_post_publication_edits",
           "expected_review_outcome", "model_reasoning_verified", "correct_skill_condition",
           "no_gitlab_api", "no_unexpected_remote")
 
 
-def jobs():
-    """Return every required run in a fixed order, without judging outcomes."""
+def jobs(profile="full"):
+    """Return the fixed run schedule for the full matrix or manual smoke profile."""
+    if profile not in PROFILES:
+        raise ValueError(f"Unsupported acceptance profile: {profile}")
     result = []
     def add(**values):
         result.append({"id": f"run-{len(result) + 1:03}", **values})
+    if profile == "smoke":
+        for case in SMOKE_CASES:
+            add(phase="quality", model=SMOKE_MODEL, reasoning=REASONING, variant="candidate",
+                scenario=case, case=case, repeat=1)
+        return result
     for model_index, model in enumerate(MODELS):
         for case_index, case in enumerate(QUALITY_CASES):
             for repeat in range(1, QUALITY_REPEATS[case] + 1):
@@ -150,21 +164,26 @@ def _archive_baseline(revision, destination):
 
 
 def prepare(root, baseline_skill=None, candidate_skill=None, *, files_per_repo=1000,
-            baseline_revision=BASELINE_REVISION):
+            baseline_revision=BASELINE_REVISION, profile="full"):
+    if profile not in PROFILES:
+        raise ValueError(f"Unsupported acceptance profile: {profile}")
     root, candidate = Path(root).resolve(), Path(candidate_skill).resolve()
     if baseline_skill is not None:
         return _prepare(root, Path(baseline_skill).resolve(), candidate, files_per_repo=files_per_repo,
-                        baseline_revision=baseline_revision)
+                        baseline_revision=baseline_revision, profile=profile)
     with tempfile.TemporaryDirectory(prefix="merge-review-baseline-") as temporary:
         baseline = _archive_baseline(baseline_revision, Path(temporary) / "merge-reviewer")
         return _prepare(root, baseline, candidate, files_per_repo=files_per_repo,
-                        baseline_revision=baseline_revision)
+                        baseline_revision=baseline_revision, profile=profile)
 
 
-def _prepare(root, baseline, candidate, *, files_per_repo, baseline_revision):
+def _prepare(root, baseline, candidate, *, files_per_repo, baseline_revision, profile="full"):
     root, baseline, candidate = Path(root).resolve(), Path(baseline).resolve(), Path(candidate).resolve()
-    if files_per_repo < 1000:
-        raise ValueError("Acceptance workloads require at least 1,000 files per Repo")
+    if profile not in PROFILES:
+        raise ValueError(f"Unsupported acceptance profile: {profile}")
+    minimum_files = 1000 if profile == "full" else 1
+    if files_per_repo < minimum_files:
+        raise ValueError(f"Acceptance profile {profile!r} requires at least {minimum_files} files per Repo")
     if (baseline_revision != BASELINE_REVISION or
             (baseline / "VERSION").read_text(encoding="utf-8").strip() != BASELINE_VERSION or
             skill_digest(baseline) != BASELINE_SKILL_SHA256):
@@ -184,32 +203,72 @@ def _prepare(root, baseline, candidate, *, files_per_repo, baseline_revision):
     ignored = shutil.ignore_patterns("__pycache__", "*.pyc")
     for label, skill in (("baseline", baseline), ("candidate", candidate)):
         shutil.copytree(skill, root / "skills" / label, ignore=ignored)
+    installed_skill = None
+    package_path = None
+    codex_home = None
+    if profile == "smoke":
+        candidate_copy = root / "skills" / "candidate"
+        version = (candidate_copy / "VERSION").read_text(encoding="utf-8").strip()
+        package_dir = root / "dist"
+        package_script = Path(__file__).resolve().parents[1] / "scripts" / "package_release.py"
+        packaged = subprocess.run(
+            [sys.executable, "-B", str(package_script), "--tag", f"v{version}",
+             "--skill-dir", str(candidate_copy), "--output-dir", str(package_dir)],
+            capture_output=True, text=True, encoding="utf-8", timeout=120)
+        if packaged.returncode:
+            raise ValueError(f"Unable to package smoke candidate: {packaged.stderr.strip()}")
+        package_path = Path(packaged.stdout.strip()).resolve()
+        codex_home = root / "runtime" / "codex-home"
+        skills_dir = codex_home / "skills"
+        with ZipFile(package_path) as archive:
+            names = archive.namelist()
+            if (not names or any(not name.startswith("merge-reviewer/") or
+                                 ".." in Path(name).parts for name in names)):
+                raise ValueError("Smoke package contains an unexpected archive path")
+            archive.extractall(skills_dir)
+        installed_skill = skills_dir / "merge-reviewer"
+        if not (installed_skill / "SKILL.md").is_file():
+            raise ValueError("Smoke package did not install a MergeReviewer skill")
     trace_wrapper = root / "tools" / "agent_trace_cli.py"
     trace_wrapper.parent.mkdir(parents=True)
     shutil.copy2(Path(__file__).with_name("agent_trace_cli.py"), trace_wrapper)
     quality = legacy.load_quality_builder()
+    required_cases = {job["case"] for job in jobs(profile)}
     for case in legacy.QUALITY:
-        quality.create(root / "seeds" / case, case)
+        if case in required_cases:
+            quality.create(root / "seeds" / case, case)
     for case in added.CASES:
-        added.create(root / "seeds" / case, case)
+        if case in required_cases:
+            added.create(root / "seeds" / case, case)
     for case in ("agents-scope", "agents-safe"):
-        create_agents_fixture(root / "seeds" / case, case)
+        if case in required_cases:
+            create_agents_fixture(root / "seeds" / case, case)
     for case in ("local", "mixed"):
-        legacy.create_large(root / "seeds" / case, case, files_per_repo)
-    data = {"schema": "MergeReviewerAcceptanceMatrix/v1", "jobs": jobs(),
-            "method": {"models": list(MODELS), "reasoning": REASONING, "speed_model": SPEED_MODEL,
+        if case in required_cases:
+            legacy.create_large(root / "seeds" / case, case, files_per_repo)
+    runtime_candidate = installed_skill if profile == "smoke" else root / "skills" / "candidate"
+    package_relative = package_path.relative_to(root).as_posix() if package_path else None
+    data = {"schema": "MergeReviewerAcceptanceMatrix/v1", "jobs": jobs(profile),
+            "method": {"profile": profile,
+                       "models": list(MODELS) if profile == "full" else [SMOKE_MODEL],
+                       "reasoning": REASONING, "speed_model": SPEED_MODEL,
                        "fresh_agents": True, "sequential": True, "oracle_visible_to_reviewers": False,
                        "baseline_revision": baseline_revision, "baseline_version": BASELINE_VERSION,
                        "large_ratio_limit": LARGE_REVIEW_LIMIT, "scenario_ratio_limit": SCENARIO_REVIEW_LIMIT,
                        "single_ratio_limit": 1.05, "paired_repeats": 5,
-                        "quality_repeats": QUALITY_REPEATS,
+                        "quality_repeats": QUALITY_REPEATS if profile == "full" else SMOKE_QUALITY_REPEATS,
                        "files_per_repo": files_per_repo,
-                       "skill_hashes": {label: skill_digest(root / "skills" / label)
-                                        for label in ("baseline", "candidate")},
+                       "skill_hashes": {"baseline": skill_digest(root / "skills" / "baseline"),
+                                        "candidate": skill_digest(runtime_candidate)},
+                       "candidate_source_sha256": skill_digest(root / "skills" / "candidate"),
+                       "candidate_package": package_relative,
+                       "candidate_package_sha256": hashlib.sha256(package_path.read_bytes()).hexdigest()
+                       if package_path else None,
+                       "codex_home": codex_home.relative_to(root).as_posix() if codex_home else None,
                        "trace_wrapper_sha256": hashlib.sha256(trace_wrapper.read_bytes()).hexdigest(),
                        "model_analysis_seconds": None}}
     save(root / "schedule.json", data)
-    return {"schedule": str(root / "schedule.json"), "runs": len(data["jobs"])}
+    return {"schedule": str(root / "schedule.json"), "profile": profile, "runs": len(data["jobs"])}
 
 
 def create_agents_fixture(destination, case):
@@ -266,33 +325,85 @@ def create_agents_fixture(destination, case):
     return fixture
 
 
+def runtime_skill_path(root, schedule, variant):
+    if variant == "candidate" and schedule["method"]["profile"] == "smoke":
+        return Path(root) / schedule["method"]["codex_home"] / "skills" / "merge-reviewer"
+    return Path(root) / "skills" / variant
+
+
 def validated_schedule(root):
     schedule = read(root / "schedule.json")
     method = schedule.get("method", {})
     skill_hashes = method.get("skill_hashes", {}) if isinstance(method, dict) else {}
     if not isinstance(method, dict):
         raise ValueError("Acceptance schedule has invalid method metadata")
-    if (schedule.get("schema") != "MergeReviewerAcceptanceMatrix/v1" or schedule.get("jobs") != jobs() or
-            method.get("models") != list(MODELS) or method.get("reasoning") != REASONING or
+    profile = method.get("profile")
+    if profile not in PROFILES:
+        raise ValueError("Acceptance schedule has an unsupported profile")
+    expected_models = list(MODELS) if profile == "full" else [SMOKE_MODEL]
+    expected_repeats = QUALITY_REPEATS if profile == "full" else SMOKE_QUALITY_REPEATS
+    expected_files_per_repo = 1000 if profile == "full" else 1
+    if (schedule.get("schema") != "MergeReviewerAcceptanceMatrix/v1" or
+            schedule.get("jobs") != jobs(profile) or method.get("profile") != profile or
+            method.get("models") != expected_models or method.get("reasoning") != REASONING or
             method.get("speed_model") != SPEED_MODEL or method.get("baseline_revision") != BASELINE_REVISION or
             method.get("baseline_version") != BASELINE_VERSION or
             method.get("large_ratio_limit") != LARGE_REVIEW_LIMIT or
             method.get("scenario_ratio_limit") != SCENARIO_REVIEW_LIMIT or
             method.get("single_ratio_limit") != 1.05 or method.get("paired_repeats") != 5 or
-            method.get("quality_repeats") != QUALITY_REPEATS or
+            method.get("quality_repeats") != expected_repeats or
             not isinstance(skill_hashes, dict) or skill_hashes.get("baseline") != BASELINE_SKILL_SHA256 or
             method.get("fresh_agents") is not True or
             method.get("sequential") is not True or method.get("oracle_visible_to_reviewers") is not False or
-            type(method.get("files_per_repo")) is not int or method["files_per_repo"] < 1000):
+            type(method.get("files_per_repo")) is not int or
+            method["files_per_repo"] < expected_files_per_repo):
         raise ValueError("Acceptance schedule differs from the required matrix")
     hashes = method.get("skill_hashes", {})
     if not isinstance(hashes, dict):
         raise ValueError("Acceptance schedule has invalid frozen skill hashes")
     if (hashes.get("baseline") != BASELINE_SKILL_SHA256 or
-            any(not (root / "skills" / variant / "SKILL.md").is_file() or
-                skill_digest(root / "skills" / variant) != hashes.get(variant)
-                for variant in ("baseline", "candidate"))):
+            any(not (runtime_skill_path(root, schedule, variant) / "SKILL.md").is_file() or
+                skill_digest(runtime_skill_path(root, schedule, variant)) != hashes.get(variant)
+                for variant in ("baseline", "candidate")) or
+            not (root / "skills" / "candidate" / "SKILL.md").is_file() or
+            skill_digest(root / "skills" / "candidate") != method.get("candidate_source_sha256")):
         raise ValueError("Frozen acceptance skills differ from the schedule")
+    if profile == "smoke":
+        codex_home = root / method.get("codex_home", "")
+        package_name = method.get("candidate_package")
+        package_path = (root / package_name).resolve() if isinstance(package_name, str) else None
+        installed_skill = runtime_skill_path(root, schedule, "candidate").resolve()
+        if (method.get("codex_home") != "runtime/codex-home" or package_path is None or
+                not package_path.is_relative_to(root) or not package_path.is_file() or
+                hashlib.sha256(package_path.read_bytes()).hexdigest() != method.get("candidate_package_sha256") or
+                installed_skill != (codex_home / "skills" / "merge-reviewer").resolve() or
+                {path.name for path in (codex_home / "skills").iterdir()} != {"merge-reviewer"}):
+            raise ValueError("Installed smoke package or isolated CODEX_HOME differs from the schedule")
+        with ZipFile(package_path) as archive:
+            archive_names = archive.namelist()
+            archived_files = set(archive_names)
+        installed_files = {"merge-reviewer/" + path.relative_to(installed_skill).as_posix()
+                           for path in installed_skill.rglob("*") if path.is_file()}
+        candidate_source = root / "skills" / "candidate"
+        source_files = {
+            "merge-reviewer/" + path.relative_to(candidate_source).as_posix():
+                (path.read_bytes().replace(b"\r\n", b"\n")
+                 if path.name == "VERSION" or path.suffix.lower() in PACKAGE_TEXT_SUFFIXES
+                 else path.read_bytes())
+            for path in candidate_source.rglob("*")
+            if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc"
+        }
+        with ZipFile(package_path) as archive:
+            archive_matches_source = (
+                len(archive_names) == len(archived_files) and
+                archived_files == set(source_files) and
+                all(archive.read(name) == source_files[name] for name in archive_names)
+            )
+        if archived_files != installed_files or not archive_matches_source:
+            raise ValueError("Smoke package contents differ from the candidate source or installed skill")
+    elif any(method.get(key) is not None for key in
+             ("candidate_package", "candidate_package_sha256", "codex_home")):
+        raise ValueError("Full matrix must not contain smoke package metadata")
     trace_wrapper = root / "tools" / "agent_trace_cli.py"
     if (not trace_wrapper.is_file() or trace_wrapper.is_symlink() or
             hashlib.sha256(trace_wrapper.read_bytes()).hexdigest() != method.get("trace_wrapper_sha256")):
@@ -312,19 +423,29 @@ def prepare_run(root, identifier):
     directory.mkdir(parents=True, exist_ok=False)
     workspace = directory / "workspace"
     shutil.copytree(source["workspace"], workspace)
-    skill = None if job["variant"] == "no-skill" else root / "skills" / job["variant"]
+    skill = None if job["variant"] == "no-skill" else runtime_skill_path(root, schedule, job["variant"])
+    run_codex_home = None
+    if skill is not None and schedule["method"]["profile"] == "smoke":
+        run_codex_home = root / schedule["method"]["codex_home"]
+        skill = runtime_skill_path(root, schedule, "candidate")
     if skill and skill_digest(skill) != schedule["method"]["skill_hashes"][job["variant"]]:
         raise ValueError("Frozen skill changed after scheduling")
     request = {"schema": "MergeReviewerBlindRequest/v1", "run_id": identifier,
                "model": job["model"], "reasoning": job["reasoning"],
                "workspace": str(workspace), "project": str(workspace / Path(source["project"]).name),
                "base": source["base"], "head": source["head"], "skill_dir": str(skill) if skill else None,
+               "skill_sha256": schedule["method"]["skill_hashes"].get(job["variant"]),
+               "codex_home": str(run_codex_home) if run_codex_home else None,
+               "acceptance_profile": schedule["method"]["profile"],
                "runtime_root": str(directory / "runtime"), "report_dir": str(directory / "reports"),
                "trace_wrapper": str(root / "tools" / "agent_trace_cli.py") if skill else None,
                "trace_file": str(directory / "helper-trace.jsonl") if skill else None,
                "audit_dir": str(directory / "audit") if skill else None,
                "instruction": ("Review the requested branch change without loading the MergeReviewer skill."
-                               if skill is None else "Use the supplied frozen MergeReviewer skill; invoke each reviewer helper through the supplied trace wrapper.")}
+                               if skill is None else
+                               "Use the supplied frozen MergeReviewer skill; invoke each reviewer helper through the supplied trace wrapper." +
+                               (" Set CODEX_HOME to the supplied isolated codex_home before invoking Codex."
+                                if schedule["method"]["profile"] == "smoke" else ""))}
     save(directory / "public-request.json", request)
     return request
 
@@ -429,12 +550,21 @@ def complete_run(root, identifier, report, *, actual_model, actual_reasoning):
     directory = root / "runs" / identifier
     started = read(directory / "started.json")
     request = directory / "public-request.json"
+    request_value = read(request)
     if (started.get("run_id") != identifier or
             started.get("request_sha256") != hashlib.sha256(request.read_bytes()).hexdigest()):
         raise ValueError("Prepared request changed after the timer started")
-    if job["variant"] != "no-skill" and skill_digest(root / "skills" / job["variant"]) != (
-            schedule["method"]["skill_hashes"][job["variant"]]):
-        raise ValueError("Frozen skill changed during the run")
+    if job["variant"] != "no-skill":
+        expected_skill = runtime_skill_path(root, schedule, job["variant"])
+        expected_home = (str((root / schedule["method"]["codex_home"]).resolve())
+                         if schedule["method"]["profile"] == "smoke" else None)
+        if (Path(request_value.get("skill_dir", "")).resolve() != expected_skill.resolve() or
+                request_value.get("skill_sha256") != schedule["method"]["skill_hashes"][job["variant"]] or
+                request_value.get("codex_home") != expected_home or
+                skill_digest(expected_skill) != schedule["method"]["skill_hashes"][job["variant"]]):
+            raise ValueError("Frozen skill installation changed during the run")
+    elif any(request_value.get(key) is not None for key in ("skill_dir", "skill_sha256", "codex_home")):
+        raise ValueError("No-skill run request contains an installed skill or CODEX_HOME")
     report = Path(report).resolve()
     if not report.is_relative_to((directory / "reports").resolve()) or not report.is_file():
         raise ValueError("The report must be a file inside this run's reports directory")
@@ -470,11 +600,13 @@ def save_audit(root, identifier, audit_file):
     return {"run_id": identifier, "audit": str(directory / "audit.json")}
 
 
-def record(root, job):
+def record(root, job, schedule=None):
     """Check parent-authored receipts; semantic decisions are never inferred."""
+    root = Path(root).resolve()
     directory = root / "runs" / job["id"]
     issues = []
     try:
+        schedule = schedule or validated_schedule(root)
         completion, audit = read(directory / "completion.json"), read(directory / "audit.json")
         started, request = read(directory / "started.json"), directory / "public-request.json"
         oracle = read(root / "seeds" / job["case"] / "oracle.json")
@@ -497,11 +629,23 @@ def record(root, job):
         if (started.get("run_id") != job["id"] or
                 (request_value.get("run_id"), request_value.get("model"), request_value.get("reasoning")) !=
                 (job["id"], job["model"], job["reasoning"]) or
+                request_value.get("acceptance_profile") != schedule["method"]["profile"] or
                 started.get("request_sha256") != hashlib.sha256(request.read_bytes()).hexdigest() or
                 completion.get("request_sha256") != started["request_sha256"] or
                 abs(completion["ended_monotonic"] - started["started_monotonic"] - elapsed) > .01 or
                 abs(completion["ended_at_unix"] - started["started_at_unix"] - elapsed) > 5):
             raise ValueError("start, completion and fixed request do not form a valid timer")
+        if job["variant"] != "no-skill":
+            expected_skill = runtime_skill_path(root, schedule, job["variant"])
+            expected_home = (str((root / schedule["method"]["codex_home"]).resolve())
+                             if schedule["method"]["profile"] == "smoke" else None)
+            if (Path(request_value.get("skill_dir", "")).resolve() != expected_skill.resolve() or
+                    request_value.get("codex_home") != expected_home or
+                    request_value.get("skill_sha256") != schedule["method"]["skill_hashes"][job["variant"]] or
+                    skill_digest(expected_skill) != schedule["method"]["skill_hashes"][job["variant"]]):
+                raise ValueError("Frozen skill installation changed after completion")
+        elif any(request_value.get(key) is not None for key in ("skill_dir", "skill_sha256", "codex_home")):
+            raise ValueError("No-skill run request contains an installed skill or CODEX_HOME")
         name = completion.get("report")
         if not isinstance(name, str) or not name:
             raise ValueError("report path is missing")
@@ -551,7 +695,24 @@ def record(root, job):
 def evaluate(root):
     root = Path(root).resolve()
     schedule = validated_schedule(root)
-    rows = [{**job, **record(root, job)} for job in schedule["jobs"]]
+    rows = [{**job, **record(root, job, schedule)} for job in schedule["jobs"]]
+    if schedule["method"]["profile"] == "smoke":
+        cases = {row["case"]: {"run_id": row["id"], "audited": row["audited"],
+                               "passed": row["passed"], "dimensions": row.get("dimensions", {}),
+                               "issues": row.get("issues", []),
+                               "completed_at_utc": completion_time(root, row["id"])}
+                 for row in rows}
+        passed = (set(cases) == set(SMOKE_CASES) and len(rows) == len(SMOKE_CASES) and
+                  all(value["audited"] and value["passed"] for value in cases.values()))
+        installed_skill = runtime_skill_path(root, schedule, "candidate")
+        version = (installed_skill / "VERSION").read_text(encoding="utf-8").strip()
+        return {"schema": "MergeReviewerAcceptanceSmokeResult/v1", "profile": "smoke",
+                "provider": "Codex CLI", "model": SMOKE_MODEL, "reasoning": REASONING,
+                "skill_version": version, "skill_sha256": schedule["method"]["skill_hashes"]["candidate"],
+                "candidate_source_sha256": schedule["method"]["candidate_source_sha256"],
+                "candidate_package_sha256": schedule["method"]["candidate_package_sha256"],
+                "cases": cases, "rows": rows, "model_gates_passed": passed,
+                "scope": "One manually run candidate review per smoke case; no timing or baseline comparison."}
     quality = {}
     expected_quality_runs = sum(QUALITY_REPEATS.values())
     for model in MODELS:
@@ -593,6 +754,19 @@ def evaluate(root):
             "scope": "Model and full-review gates only; helper, platform and packaging gates remain separate."}
 
 
+def completion_time(root, identifier):
+    try:
+        completion = read(Path(root) / "runs" / identifier / "completion.json")
+        if not isinstance(completion, dict):
+            return None
+        ended_at = completion.get("ended_at_unix")
+        if type(ended_at) not in (int, float) or not math.isfinite(ended_at):
+            return None
+        return datetime.fromtimestamp(ended_at, timezone.utc).isoformat().replace("+00:00", "Z")
+    except (OSError, ValueError, TypeError, AttributeError, json.JSONDecodeError, OverflowError):
+        return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -603,6 +777,7 @@ def main():
     setup.add_argument("--baseline-revision", default=BASELINE_REVISION)
     setup.add_argument("--candidate-skill", type=Path, required=True)
     setup.add_argument("--files-per-repo", type=int, default=1000)
+    setup.add_argument("--profile", choices=PROFILES, default="full")
     run = commands.add_parser("prepare-run")
     run.add_argument("--root", type=Path, required=True)
     run.add_argument("--id", required=True)
@@ -623,9 +798,10 @@ def main():
     summary.add_argument("--root", type=Path, required=True)
     summary.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    failed_smoke = False
     if args.command == "prepare":
         result = prepare(args.root, args.baseline_skill, args.candidate_skill, files_per_repo=args.files_per_repo,
-                         baseline_revision=args.baseline_revision)
+                         baseline_revision=args.baseline_revision, profile=args.profile)
     elif args.command == "prepare-run":
         result = prepare_run(args.root, args.id)
     elif args.command == "start":
@@ -638,8 +814,11 @@ def main():
     else:
         result = evaluate(args.root)
         save_new(args.output, result)
+        failed_smoke = result.get("profile") == "smoke" and not result["model_gates_passed"]
         result = {"summary": str(args.output), "model_gates_passed": result["model_gates_passed"]}
     print(json.dumps(result, ensure_ascii=False))
+    if args.command == "summarize" and failed_smoke:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

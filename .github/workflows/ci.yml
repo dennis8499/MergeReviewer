@@ -67,6 +67,9 @@ jobs:
           cache-dependency-path: requirements-dev.txt
       - name: Install development dependencies
         run: python -m pip install -r requirements-dev.txt
+      - name: Lint shipped Python helpers
+        if: matrix.cell == 'windows-py3.14'
+        run: ruff check --config ruff.toml skills/merge-reviewer/scripts scripts
       - name: Run the complete unit suite
         run: python -X utf8 -B -m unittest discover -s tests -v
       - name: Run all automated behavior scenarios

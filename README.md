@@ -33,6 +33,7 @@ $merge-reviewer 審查 OrderService 的 main 與 feature/payment
 
 ~~~powershell
 python -m pip install -r requirements-dev.txt
+ruff check --config ruff.toml skills/merge-reviewer/scripts scripts
 python -X utf8 -B -m unittest discover -s tests -v
 python -X utf8 -B -m behave tests/features --tags="not @human-acceptance"
 python -X utf8 -B scripts/test_release_ci.py -v

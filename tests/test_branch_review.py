@@ -18,16 +18,18 @@ class BranchReviewTests(ReviewFixture):
                 api.parse_args(arguments)
 
     def test_removed_public_arguments_are_rejected(self):
-        for extra in (["--quick"], ["--scope", "repo"], ["--target", "staged"], ["--target", "uncommitted"],
-                      ["--group-root", str(self.root)], ["--include-working-tree"], ["--remote", "origin"],
-                      ["--mode", "direct"], ["--mr-context", "task.json"]):
+        # The Behave command-line scenarios cover --quick, --target, and --mode.
+        # Keep this unit test for removed switches not covered by those workflows.
+        for extra in (["--scope", "repo"], ["--group-root", str(self.root)], ["--include-working-tree"],
+                      ["--remote", "origin"], ["--mr-context", "task.json"]):
             with self.subTest(extra=extra), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 api.parse_args(["--project", str(self.repo), "--base", "main", "--head", "feature", *extra])
 
     def test_head_tags_and_commit_ids_are_not_branches(self):
         git(self.repo, "tag", "v1")
         commit = git(self.repo, "rev-parse", "HEAD")
-        for value in ("HEAD", "v1", "refs/tags/v1", commit, "main~1"):
+        # Behave exercises HEAD and refs/tags inputs through the public CLI.
+        for value in ("v1", commit, "main~1"):
             with self.subTest(value=value), self.assertRaises(api.ReviewContextError):
                 self.capture(head=value)
 
