@@ -108,7 +108,8 @@ class MergeAcceptanceMatrixTests(unittest.TestCase):
     def prepare_smoke(self):
         root = self.root / "smoke-run"
         return matrix._prepare(root, self.root / "skills/baseline", self.root / "skills/candidate",
-                              files_per_repo=1, baseline_revision=matrix.BASELINE_REVISION), root
+                              files_per_repo=1, baseline_revision=matrix.BASELINE_REVISION,
+                              profile="smoke"), root
 
     def fill_smoke(self, root):
         schedule = matrix.validated_schedule(root)

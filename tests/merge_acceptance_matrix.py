@@ -17,6 +17,7 @@ import posixpath
 import shutil
 import statistics
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
