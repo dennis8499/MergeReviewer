@@ -363,7 +363,8 @@ class ReviewReportTests(ReviewFixture):
     def test_publication_failure_leaves_no_partial_reports_and_cleans_context(self):
         context, manifest = self.capture()
         (context / "draft.json").write_text(json.dumps(self.draft(context, manifest)), encoding="utf-8")
-        with mock.patch.object(workspace_report.os, "link", side_effect=OSError("publish failure")):
+        with mock.patch.object(workspace_report.report_publication.os, "link",
+                                side_effect=OSError("publish failure")):
             with self.assertRaises(OSError):
                 review_report.publish_report(context, context / "draft.json")
         self.assertFalse(context.exists())
@@ -433,7 +434,7 @@ class ReviewReportTests(ReviewFixture):
     def test_publication_race_preserves_other_writer_report(self):
         context, manifest = self.capture()
         (context / "draft.json").write_text(json.dumps(self.draft(context, manifest)), encoding="utf-8")
-        real_link = workspace_report.os.link
+        real_link = workspace_report.report_publication.os.link
         collisions = []
 
         def racing_link(stage, output):
@@ -443,7 +444,7 @@ class ReviewReportTests(ReviewFixture):
                 raise FileExistsError(str(output))
             return real_link(stage, output)
 
-        with mock.patch.object(workspace_report.os, "link", side_effect=racing_link):
+        with mock.patch.object(workspace_report.report_publication.os, "link", side_effect=racing_link):
             markdown = review_report.publish_report(context, context / "draft.json")
         self.assertNotEqual(collisions[0], markdown)
         self.assertEqual("other writer", collisions[0].read_text(encoding="utf-8"))
