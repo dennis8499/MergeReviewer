@@ -7,7 +7,6 @@ import contextvars
 from datetime import datetime, timedelta, timezone
 import hashlib
 import math
-import os
 from pathlib import Path
 import re
 import time

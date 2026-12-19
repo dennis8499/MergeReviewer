@@ -3,6 +3,7 @@
 ## 0.29.1 - 2026-12-19
 
 - 擴充隔離式審查品質案例與 acceptance matrix，補上品質評分、CI lint 及 release provenance 契約的自動檢查。
+- 清理 helper 的 Ruff 診斷，保留動態模組載入方式與既有執行行為。
 - 移除已退役的本機驗收紀錄，並忽略測試暫存目錄。本版不改變已發布 Skill 的審查行為。
 
 詳見[版本說明](docs/releases/v0.29.1.md)。

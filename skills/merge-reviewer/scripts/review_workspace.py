@@ -27,13 +27,13 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-import review_runtime
-import merge_parent_coverage
-import contract_boundary
-import review_policy
-import review_search
-import review_content
-import review_coverage
+import review_runtime  # noqa: E402
+import merge_parent_coverage  # noqa: E402
+import contract_boundary  # noqa: E402
+import review_policy  # noqa: E402
+import review_search  # noqa: E402
+import review_content  # noqa: E402
+import review_coverage  # noqa: E402
 
 CONTEXT = "merge-reviewer-workspace-context/v3"
 RESULT = "merge-reviewer-workspace-result/v3"

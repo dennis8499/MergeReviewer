@@ -377,12 +377,15 @@ def inspect(draft, manifest, *, line_counts=None):
             continue
         view = parent_views.get(row.get("id"), {})
         citations = [item for item in evidence_rows if isinstance(item, dict)] if isinstance(evidence_rows, list) else []
-        parent_evidence = lambda item: (item.get("repo") == manifest.get("selected_repo")
-                                        and item.get("ref") == view.get("parent")
-                                        and item.get("path") in view.get("paths", []))
-        final_evidence = lambda item: (item.get("repo") == manifest.get("selected_repo")
-                                       and item.get("ref") == final_ref
-                                       and item.get("path") in view.get("paths", []))
+        def parent_evidence(item):
+            return (item.get("repo") == manifest.get("selected_repo")
+                    and item.get("ref") == view.get("parent")
+                    and item.get("path") in view.get("paths", []))
+
+        def final_evidence(item):
+            return (item.get("repo") == manifest.get("selected_repo")
+                    and item.get("ref") == final_ref
+                    and item.get("path") in view.get("paths", []))
         if view.get("final_content_available", True):
             need(any(final_evidence(item) for item in citations), place + ".evidence",
                  "merge-parent review needs final-version evidence")

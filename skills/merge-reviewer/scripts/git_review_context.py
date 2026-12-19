@@ -33,8 +33,8 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-import git_network_lease
-import review_session
+import git_network_lease  # noqa: E402
+import review_session  # noqa: E402
 
 SKIP_DIRECTORIES = {
     ".git",
@@ -229,7 +229,7 @@ def run_git_capture(
             env=command_env,
             timeout=GIT_TIMEOUT_SECONDS.get(),
         )
-    except subprocess.TimeoutExpired as exc:
+    except subprocess.TimeoutExpired:
         _record_git_process(args, time.perf_counter() - started)
         message = (
             f"Git 指令逾時（{GIT_TIMEOUT_SECONDS.get():g} 秒）："
@@ -493,7 +493,6 @@ def choose_repository(
     if project:
         requested = Path(project).expanduser()
         candidates: list[Path] = []
-        relative_target = workspace / requested
         explicit_path = requested.is_absolute() or any(separator in project for separator in ("/", "\\"))
         if explicit_path:
             target = normalize_path(requested if requested.is_absolute() else workspace / requested)
@@ -1241,7 +1240,6 @@ def _build_manifest(args: argparse.Namespace, *, frozen_refs: Mapping[str, Any] 
         raise ReviewContextError("合併前審查需要唯一共同祖先。")
 
     integration_temporary_dir: Path | None = None
-    context_bundle_written = False
     snapshot_env: dict[str, str] | None = None
     review_right = head_sha
     review_scope = "committed"
