@@ -119,7 +119,7 @@ class ReportRetryTests(ReviewFixture):
             with self.subTest(failure=failure):
                 context, manifest = self.capture()
                 path = self.save(context, self.draft(context, manifest))
-                target = "os.link" if failure == "write" else "validate"
+                target = "report_publication.os.link" if failure == "write" else "validate"
                 error = OSError("write failed") if failure == "write" else KeyboardInterrupt()
                 with mock.patch("workspace_report." + target, side_effect=error), self.assertRaises(type(error)):
                     review_report.publish_report(context, path, retain_on_validation_error=True)
