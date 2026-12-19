@@ -144,7 +144,7 @@ class MergeAcceptanceMatrixTests(unittest.TestCase):
         request = matrix.prepare_run(root, "run-001")
         installed = root / "runtime/codex-home/skills/merge-reviewer"
         self.assertEqual("smoke", schedule["method"]["profile"])
-        self.assertEqual(str(installed), request["skill_dir"])
+        self.assertTrue(installed.samefile(request["skill_dir"]))
         self.assertEqual(str(root / "runtime/codex-home"), request["codex_home"])
         self.assertEqual(matrix.skill_digest(installed), schedule["method"]["skill_hashes"]["candidate"])
         self.assertIsNotNone(schedule["method"]["candidate_package_sha256"])
