@@ -333,6 +333,7 @@ def runtime_skill_path(root, schedule, variant):
 
 
 def validated_schedule(root):
+    root = Path(root).resolve()
     schedule = read(root / "schedule.json")
     method = schedule.get("method", {})
     skill_hashes = method.get("skill_hashes", {}) if isinstance(method, dict) else {}
@@ -375,17 +376,21 @@ def validated_schedule(root):
         package_path = (root / package_name).resolve() if isinstance(package_name, str) else None
         installed_skill = runtime_skill_path(root, schedule, "candidate").resolve()
         skills_dir = codex_home / "skills"
-        package_matches = (package_path is not None and package_path.is_relative_to(root) and
-                           package_path.is_file() and
-                           hashlib.sha256(package_path.read_bytes()).hexdigest() ==
-                           method.get("candidate_package_sha256"))
+        package_under_root = package_path is not None and package_path.is_relative_to(root)
+        package_exists = package_path is not None and package_path.is_file()
+        package_hash_matches = (package_exists and
+                                hashlib.sha256(package_path.read_bytes()).hexdigest() ==
+                                method.get("candidate_package_sha256"))
+        package_matches = package_under_root and package_exists and package_hash_matches
         installed_matches = (installed_skill == (skills_dir / "merge-reviewer").resolve() and
                              skills_dir.is_dir() and
                              {path.name for path in skills_dir.iterdir()} == {"merge-reviewer"})
         if method.get("codex_home") != "runtime/codex-home" or not package_matches or not installed_matches:
             raise ValueError("Installed smoke package or isolated CODEX_HOME differs from the schedule "
                              f"(codex_home={method.get('codex_home')!r}, "
-                             f"package_matches={package_matches}, installed_matches={installed_matches})")
+                             f"package_under_root={package_under_root}, package_exists={package_exists}, "
+                             f"package_hash_matches={package_hash_matches}, "
+                             f"installed_matches={installed_matches})")
         with ZipFile(package_path) as archive:
             archive_names = archive.namelist()
             archived_files = set(archive_names)

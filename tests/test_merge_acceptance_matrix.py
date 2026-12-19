@@ -152,6 +152,13 @@ class MergeAcceptanceMatrixTests(unittest.TestCase):
         self.assertEqual(request["codex_home"], second["codex_home"])
         self.assertNotEqual(request["workspace"], second["workspace"])
 
+    def test_smoke_schedule_resolves_root_before_package_containment_check(self):
+        root = self.root / "unresolved-parent" / ".." / "smoke-alias"
+        matrix._prepare(root, self.root / "skills/baseline", self.root / "skills/candidate",
+                        files_per_repo=1, baseline_revision=matrix.BASELINE_REVISION, profile="smoke")
+        schedule = matrix.validated_schedule(root)
+        self.assertEqual("smoke", schedule["method"]["profile"])
+
     def test_smoke_profile_requires_every_semantic_audit_and_reports_case_results(self):
         _, root = self.prepare_smoke()
         self.fill_smoke(root)
