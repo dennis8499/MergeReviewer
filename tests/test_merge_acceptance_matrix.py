@@ -113,21 +113,35 @@ class MergeAcceptanceMatrixTests(unittest.TestCase):
 
     def fill_smoke(self, root):
         schedule = matrix.validated_schedule(root)
-        for job in schedule["jobs"]:
-            matrix.prepare_run(root, job["id"])
-            matrix.start_run(root, job["id"])
-            directory = root / "runs" / job["id"]
-            report = directory / "reports" / "review.md"
-            report.parent.mkdir(parents=True)
-            report.write_text("Synthetic smoke report.\n", encoding="utf-8")
-            matrix.complete_run(root, job["id"], report, actual_model=job["model"],
-                                actual_reasoning=job["reasoning"])
-            audit = root / f"{job['id']}-audit.json"
-            matrix.save(audit, {
-                "semantic": {"passed": True, "observations": ["Independent smoke assessment."],
-                             "dimensions": {key: True for key in matrix.DIMENSIONS[job["case"]]}},
-                "mechanical_checks": {key: True for key in matrix.CHECKS}})
-            matrix.save_audit(root, job["id"], audit)
+        class StableTestClock:
+            def __init__(self):
+                self.wall = 1000
+                self.monotonic_value = 2000
+
+            def time(self):
+                self.wall += 1
+                return self.wall
+
+            def monotonic(self):
+                self.monotonic_value += 1
+                return self.monotonic_value
+
+        with mock.patch.object(matrix, "time", StableTestClock()):
+            for job in schedule["jobs"]:
+                matrix.prepare_run(root, job["id"])
+                matrix.start_run(root, job["id"])
+                directory = root / "runs" / job["id"]
+                report = directory / "reports" / "review.md"
+                report.parent.mkdir(parents=True)
+                report.write_text("Synthetic smoke report.\n", encoding="utf-8")
+                matrix.complete_run(root, job["id"], report, actual_model=job["model"],
+                                    actual_reasoning=job["reasoning"])
+                audit = root / f"{job['id']}-audit.json"
+                matrix.save(audit, {
+                    "semantic": {"passed": True, "observations": ["Independent smoke assessment."],
+                                 "dimensions": {key: True for key in matrix.DIMENSIONS[job["case"]]}},
+                    "mechanical_checks": {key: True for key in matrix.CHECKS}})
+                matrix.save_audit(root, job["id"], audit)
 
     def test_smoke_profile_is_six_candidate_only_cases(self):
         jobs = matrix.jobs("smoke")
@@ -145,7 +159,7 @@ class MergeAcceptanceMatrixTests(unittest.TestCase):
         installed = root / "runtime/codex-home/skills/merge-reviewer"
         self.assertEqual("smoke", schedule["method"]["profile"])
         self.assertTrue(installed.samefile(request["skill_dir"]))
-        self.assertEqual(str(root / "runtime/codex-home"), request["codex_home"])
+        self.assertTrue((root / "runtime/codex-home").samefile(request["codex_home"]))
         self.assertEqual(matrix.skill_digest(installed), schedule["method"]["skill_hashes"]["candidate"])
         self.assertIsNotNone(schedule["method"]["candidate_package_sha256"])
         second = matrix.prepare_run(root, "run-002")
