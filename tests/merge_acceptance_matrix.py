@@ -374,12 +374,18 @@ def validated_schedule(root):
         package_name = method.get("candidate_package")
         package_path = (root / package_name).resolve() if isinstance(package_name, str) else None
         installed_skill = runtime_skill_path(root, schedule, "candidate").resolve()
-        if (method.get("codex_home") != "runtime/codex-home" or package_path is None or
-                not package_path.is_relative_to(root) or not package_path.is_file() or
-                hashlib.sha256(package_path.read_bytes()).hexdigest() != method.get("candidate_package_sha256") or
-                installed_skill != (codex_home / "skills" / "merge-reviewer").resolve() or
-                {path.name for path in (codex_home / "skills").iterdir()} != {"merge-reviewer"}):
-            raise ValueError("Installed smoke package or isolated CODEX_HOME differs from the schedule")
+        skills_dir = codex_home / "skills"
+        package_matches = (package_path is not None and package_path.is_relative_to(root) and
+                           package_path.is_file() and
+                           hashlib.sha256(package_path.read_bytes()).hexdigest() ==
+                           method.get("candidate_package_sha256"))
+        installed_matches = (installed_skill == (skills_dir / "merge-reviewer").resolve() and
+                             skills_dir.is_dir() and
+                             {path.name for path in skills_dir.iterdir()} == {"merge-reviewer"})
+        if method.get("codex_home") != "runtime/codex-home" or not package_matches or not installed_matches:
+            raise ValueError("Installed smoke package or isolated CODEX_HOME differs from the schedule "
+                             f"(codex_home={method.get('codex_home')!r}, "
+                             f"package_matches={package_matches}, installed_matches={installed_matches})")
         with ZipFile(package_path) as archive:
             archive_names = archive.namelist()
             archived_files = set(archive_names)

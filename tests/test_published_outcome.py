@@ -51,7 +51,8 @@ class PublishedOutcomeTests(ReviewFixture):
 
     def test_complete_outcome_is_atomic_before_link_and_validated_only_once(self):
         root, identifier, context, _, _ = self.start()
-        original_link = workspace_report.os.link
+        publication_os = workspace_report.report_publication.os
+        original_link = publication_os.link
         observed = []
         def link_after_saved(source, destination):
             job = coordination.read_json(flow.job_path(root, identifier))
@@ -60,7 +61,7 @@ class PublishedOutcomeTests(ReviewFixture):
             self.assertFalse(Path(destination).exists())
             observed.append(copy.deepcopy(job["review_outcome"]))
             return original_link(source, destination)
-        with mock.patch.object(workspace_report.os, "link", side_effect=link_after_saved), \
+        with mock.patch.object(publication_os, "link", side_effect=link_after_saved), \
              mock.patch.object(workspace_report, "validate", wraps=workspace_report.validate) as validate:
             published, code = flow.finish(root, identifier)
         self.assertEqual(0, code)
