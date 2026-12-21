@@ -42,23 +42,6 @@ def step_build_release(context, tag: str) -> None:
     context.package_path = Path(context.package_result.stdout.strip()) if context.package_result.returncode == 0 else None
 
 
-@when('I try to build a release package for tag "{tag}"')
-def step_try_build_release(context, tag: str) -> None:
-    context.package_result = run_python(
-        SCRIPT,
-        "--tag", tag,
-        "--version-file", str(context.skill / "VERSION"),
-        "--skill-dir", str(context.skill),
-        "--output-dir", str(context.output),
-    )
-    context.package_path = Path(context.package_result.stdout.strip()) if context.package_result.returncode == 0 else None
-
-
-@then("the release package is created")
-def step_package_created(context) -> None:
-    assert context.package_path.exists()
-
-
 @then("release packaging fails with a version mismatch")
 def step_version_mismatch(context) -> None:
     assert context.package_path is None
