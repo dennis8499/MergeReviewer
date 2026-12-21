@@ -139,6 +139,21 @@ class ProofTests(unittest.TestCase):
         with self.assertRaises(ci.ProofError):
             self.verify(api)
 
+    def test_proof_and_checksum_validation_reuse_asset_digests(self):
+        api, _ = self.artifact()
+        expected_files = self.release_assets()
+        raw = api.request.return_value
+        calls = []
+        original_digest = ci.digest
+
+        def tracked_digest(data):
+            calls.append(data)
+            return original_digest(data)
+
+        with mock.patch.object(ci, "digest", side_effect=tracked_digest):
+            self.assertEqual(self.verify(api), expected_files)
+        self.assertCountEqual(calls, [raw, *expected_files.values()])
+
     def test_proof_tampering_wrong_dependencies_cell_and_asset_digest_are_rejected(self):
         mutations = [lambda p: p["identity"].update(version="1.2.4"), lambda p: p.update(cell="windows-py3.10"),
                      lambda p: p.update(run_attempt=2), lambda p: p.update(ref="refs/pull/1/merge"),
@@ -271,6 +286,27 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(result["sha"], self.source["sha"])
         self.assertTrue(all(call.args[1:2] not in [("POST",), ("PATCH",)] for call in self.api.request.call_args_list))
 
+    def test_publish_reuses_asset_digests_for_validation_and_result(self):
+        calls = []
+        validated_digests = []
+        original_digest = ci.digest
+        original_validate = ci._validate_checksums
+
+        def tracked_digest(data):
+            calls.append(data)
+            return original_digest(data)
+
+        def capture_validation(files, digests=None):
+            validated_digests.append(dict(digests or {}))
+            return original_validate(files, digests)
+
+        with mock.patch.object(ci, "digest", side_effect=tracked_digest), \
+                mock.patch.object(ci, "_validate_checksums", side_effect=capture_validation):
+            result = ci.publish_assets(self.api, "v1.2.3", self.source, self.files)
+        result_digests = {name: asset["sha256"] for name, asset in result["assets"].items()}
+        self.assertEqual(calls, list(self.files.values()))
+        self.assertEqual(validated_digests, [result_digests])
+
     def test_conflicting_and_missing_formal_assets_are_refused(self):
         with self.assertRaises(ci.ProofError):
             ci.publish_assets(self.api, "v1.2.3", self.source, {next(iter(self.files)): b"changed"})
@@ -333,11 +369,14 @@ class PublicationTests(unittest.TestCase):
                 return self.release
             return request(path, method, data, **kwargs)
         self.api.request.side_effect = create
-        ci.publish_assets(self.api, "v1.2.3", self.source, self.files, proof_run_id=10)
+        expected_digest = ci.digest(next(iter(self.files.values())))
+        with mock.patch.object(ci, "digest", wraps=ci.digest) as hash_asset:
+            ci.publish_assets(self.api, "v1.2.3", self.source, self.files, proof_run_id=10)
+        self.assertEqual(hash_asset.call_count, len(self.files))
         self.assertTrue(created[0]["draft"])
         self.assertIn(self.source["sha"], created[0]["body"])
         self.assertIn("/actions/runs/10", created[0]["body"])
-        self.assertIn(ci.digest(next(iter(self.files.values()))), created[0]["body"])
+        self.assertIn(expected_digest, created[0]["body"])
 
 
 class ReleaseNotesTests(unittest.TestCase):
