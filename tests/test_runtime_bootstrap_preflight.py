@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from tests.fixtures import SCRIPTS, api
+from tests.fixtures import api
 import review_coordinator as coordination
 import review_flow as flow
 

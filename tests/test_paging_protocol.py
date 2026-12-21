@@ -9,7 +9,6 @@ import tempfile
 import unittest
 from unittest import mock
 
-from tests.fixtures import SCRIPTS
 import review_paging as paging
 import review_runtime
 import review_views

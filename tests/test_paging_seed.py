@@ -6,7 +6,6 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from tests.fixtures import api
 import review_flow as flow
 import review_paging as paging
 import review_runtime as runtime

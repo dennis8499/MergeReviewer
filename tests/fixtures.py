@@ -1,7 +1,6 @@
 """Isolated Git fixtures for evidence/format tests; these do not simulate Codex decisions."""
 from __future__ import annotations
 import copy
-import json
 import os
 from pathlib import Path
 import re
@@ -17,7 +16,7 @@ sys.path.insert(0, str(SCRIPTS))
 import git_review_context as api
 import review_workspace as workspace
 import workspace_report
-import review_report
+import review_report as review_report
 import review_session
 
 

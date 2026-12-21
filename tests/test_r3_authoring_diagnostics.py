@@ -13,7 +13,7 @@ import review_diagnostics
 OWN_EVIDENCE = "authoring.impact-evidence-must-cover-its-own-fixed-path-source"
 
 
-class ImpactOwnEvidenceDiagnosticsTests(unittest.TestCase):
+class ImpactEvidenceFixture:
     def fixture(self):
         root = {"repo": "repo-000", "source": "head", "path": "app.py"}
         anchor = {**root, "ref": "a" * 40, "line_start": 1, "line_end": 1}
@@ -49,6 +49,8 @@ class ImpactOwnEvidenceDiagnosticsTests(unittest.TestCase):
     def own_errors(self, result):
         return [row for row in result["errors"] if row["code"] == OWN_EVIDENCE]
 
+
+class ImpactOwnEvidenceDiagnosticsTests(ImpactEvidenceFixture, unittest.TestCase):
     def test_each_own_location_component_must_match(self):
         for field, wrong in (("repo", "repo-other"), ("source", "merge-base"), ("path", "other.py")):
             with self.subTest(field=field):

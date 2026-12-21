@@ -3,28 +3,29 @@ import contextlib
 import copy
 import io
 import json
-from pathlib import Path
+import unittest
 from unittest import mock
-import zipfile
 
-from tests.fixtures import ReviewFixture, SCRIPTS, api, workspace, workspace_report, review_session
-from tests.support import run_git as git, run_python, write_text
+from tests.fixtures import ReviewFixture, api, workspace, workspace_report
+from tests.support import run_git as git, write_text
 
 
-class BranchReviewTests(ReviewFixture):
+class ArgumentParsingTests(unittest.TestCase):
     def test_three_business_inputs_are_required(self):
-        for arguments in ([], ["--project", str(self.repo)], ["--project", str(self.repo), "--base", "main"]):
+        for arguments in ([], ["--project", "api"], ["--project", "api", "--base", "main"]):
             with self.subTest(arguments=arguments), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 api.parse_args(arguments)
 
     def test_removed_public_arguments_are_rejected(self):
         # The Behave command-line scenarios cover --quick, --target, and --mode.
         # Keep this unit test for removed switches not covered by those workflows.
-        for extra in (["--scope", "repo"], ["--group-root", str(self.root)], ["--include-working-tree"],
+        for extra in (["--scope", "repo"], ["--group-root", "workspace"], ["--include-working-tree"],
                       ["--remote", "origin"], ["--mr-context", "task.json"]):
             with self.subTest(extra=extra), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                api.parse_args(["--project", str(self.repo), "--base", "main", "--head", "feature", *extra])
+                api.parse_args(["--project", "api", "--base", "main", "--head", "feature", *extra])
 
+
+class BranchReviewTests(ReviewFixture):
     def test_head_tags_and_commit_ids_are_not_branches(self):
         git(self.repo, "tag", "v1")
         commit = git(self.repo, "rev-parse", "HEAD")

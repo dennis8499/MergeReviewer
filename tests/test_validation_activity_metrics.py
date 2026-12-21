@@ -4,7 +4,6 @@ from __future__ import annotations
 import unittest
 from unittest import mock
 
-from tests.fixtures import SCRIPTS
 import workspace_report
 
 

@@ -9,7 +9,6 @@ import tempfile
 import unittest
 from unittest import mock
 
-from tests.fixtures import SCRIPTS
 from tests.fixtures import ReviewFixture
 import review_author_operation as author
 import review_checkpoint as checkpoint

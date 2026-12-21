@@ -6,7 +6,6 @@ import tempfile
 import unittest
 from unittest import mock
 
-from tests.fixtures import SCRIPTS
 import review_coordinator as coordination
 import review_manifest_recovery as recovery
 import review_runtime

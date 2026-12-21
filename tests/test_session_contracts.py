@@ -7,11 +7,12 @@ import io
 import json
 import os
 from pathlib import Path
+import unittest
 from unittest import mock
 
 from tests.fixtures import ReviewFixture, SCRIPTS, api, workspace, workspace_report, review_session
 from tests.support import run_git, run_python
-from tests.test_r3_authoring_diagnostics import ImpactOwnEvidenceDiagnosticsTests
+from tests.test_r3_authoring_diagnostics import ImpactEvidenceFixture
 import report_publication
 import review_authoring
 import review_coordinator as coordination
@@ -23,7 +24,7 @@ import review_runtime
 from review_validation import completion_preview
 
 
-class CompletionShapeTests(ImpactOwnEvidenceDiagnosticsTests):
+class CompletionShapeTests(ImpactEvidenceFixture, unittest.TestCase):
     def test_gap_identity_and_excluded_peer_limitations_are_preserved(self):
         draft, manifest = self.fixture()
         manifest["repositories"].append({"id": "excluded", "limitations": ["非必要範圍。"]})

@@ -1,7 +1,6 @@
 """Versioned dependency evidence through the shared validator and native entry points."""
 from __future__ import annotations
 
-from copy import deepcopy
 from pathlib import Path
 import unittest
 

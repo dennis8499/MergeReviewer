@@ -6,7 +6,6 @@ Use an already reviewed --scenario and the exact corresponding --fixture-root.
 from __future__ import annotations
 from collections import Counter
 import argparse
-import copy
 import hashlib
 import importlib
 import json

@@ -15,7 +15,7 @@ from unittest import mock
 import uuid
 
 from tests.fixtures import ReviewFixture, api, workspace, review_session, workspace_report, SCRIPTS
-from tests.support import run_git as git, run_python, write_text
+from tests.support import run_git as git, write_text
 import review_coordinator as coordination
 import review_flow as flow
 import review_runtime

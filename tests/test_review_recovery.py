@@ -1,7 +1,6 @@
 """Cross-step transport reuse, fresh publication replay and durable report recovery."""
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 from unittest import mock

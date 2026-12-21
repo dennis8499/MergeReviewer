@@ -105,7 +105,8 @@ def identity(root, repository):
     sha = git(root, "rev-parse", "HEAD")
     require(bool(re.fullmatch(r"[0-9a-f]{40}", sha)), "Invalid source SHA")
     paths = [".github/workflows/" + spec["workflow"], "scripts/release_ci.py"]
-    paths += [p for p in ("package-lock.json", "requirements-dev.txt", "requirements-dev.lock") if (root / p).is_file()]
+    paths += [p for p in ("package-lock.json", "requirements-dev.txt", "requirements-dev.lock",
+                          "requirements-lint.txt") if (root / p).is_file()]
     version = (root / spec["version"]).read_text(encoding="utf-8").strip()
     validate_version(repository, version)
     return {"repository": repository, "sha": sha, "tree": git(root, "rev-parse", "HEAD^{tree}"),

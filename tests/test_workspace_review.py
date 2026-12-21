@@ -1,5 +1,4 @@
 from __future__ import annotations
-import copy
 import json
 
 from tests.fixtures import ReviewFixture, api, workspace, workspace_report

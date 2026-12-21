@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from tests.fixtures import ReviewFixture, api, git, review_report, review_session, workspace, workspace_report as report
+from tests.fixtures import ReviewFixture, api, git, review_session, workspace, workspace_report as report
 import report_receipt as receipt
 import review_coordinator as coordination
 import review_flow as flow

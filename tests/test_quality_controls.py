@@ -1,5 +1,4 @@
 """Completion, transport and source-boundary regressions using local evidence."""
-import copy
 import json
 import os
 from pathlib import Path
@@ -7,8 +6,7 @@ import tempfile
 from unittest import mock
 
 from tests.fixtures import ReviewFixture, api, workspace, workspace_report
-from tests.support import run_git as git, run_python, write_text
-import merge_parent_coverage as parents
+from tests.support import run_git as git, run_python
 import review_runtime
 
 

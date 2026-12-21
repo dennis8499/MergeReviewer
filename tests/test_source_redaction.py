@@ -2,7 +2,6 @@
 import unittest
 import base64
 
-from tests.fixtures import SCRIPTS
 import review_content as content
 import workspace_report as report
 
