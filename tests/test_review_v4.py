@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from copy import deepcopy
 import hashlib
+import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -24,6 +26,26 @@ import review_runtime
 
 
 class EvidenceTests(ReviewFixture):
+    def test_publication_preflight_rejects_repository_report_junction(self):
+        directory = self.repo / "review-reports"
+        outside = self.root / "outside-reports"
+        outside.mkdir()
+        if os.name == "nt":
+            result = subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(directory), str(outside)],
+                                    capture_output=True, text=True, check=False)
+            if result.returncode:
+                self.skipTest(f"could not create a junction: {result.stderr or result.stdout}")
+        else:
+            try:
+                directory.symlink_to(outside, target_is_directory=True)
+            except OSError as error:
+                self.skipTest(f"could not create a directory symlink: {error}")
+        self.addCleanup(directory.rmdir)
+
+        with self.assertRaisesRegex(ValueError, "symlink or reparse point"):
+            report_publication.preflight(directory, allowed_root=self.repo)
+        self.assertEqual([], list(outside.iterdir()))
+
     def test_concurrent_publication_probe_does_not_invalidate_snapshot(self):
         directory = self.repo / "review-reports"
         before = api.snapshot(self.repo)

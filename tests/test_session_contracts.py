@@ -818,8 +818,8 @@ class SessionContractTests(ReviewFixture):
         self.deny_first_author_marker(root, identifier, context)
         commit = report_publication.commit_report
 
-        def link_then_raise(stage, output):
-            commit(stage, output)
+        def link_then_raise(stage, output, **kwargs):
+            commit(stage, output, **kwargs)
             raise report_publication.PublicationError("staging cleanup", stage, PermissionError("Synthetic sharing denial"))
 
         with mock.patch.object(report_publication, "commit_report", side_effect=link_then_raise), \

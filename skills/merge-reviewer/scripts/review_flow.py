@@ -1227,7 +1227,7 @@ def start(args):
         update(root, identifier, inputs=inputs)
         preflight_started = time.perf_counter()
         preflight(root)
-        report_publication.preflight(seed / "review-reports")
+        report_publication.preflight(seed / "review-reports", allowed_root=seed.resolve())
         if any(api.remote_target_for_ref(seed, value) for value in (args.base, args.head)):
             preflight(coordination.git_network_lease.runtime_root())
         context = review_session.create_session(runtime_root=root, request_id=identifier)

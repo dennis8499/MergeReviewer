@@ -2,8 +2,10 @@ from __future__ import annotations
 import copy
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
 from unittest import mock
 
 from tests.fixtures import ReviewFixture, api, workspace, workspace_report, review_report, review_session
@@ -73,6 +75,37 @@ class ReviewReportTests(ReviewFixture):
         comparison = markdown.read_text(encoding="utf-8").split("## 比較資訊\n", 1)[1].split("\n## ", 1)[0]
         self.assertIn(f"- 本機路徑：`{self.repo}`", comparison)
         self.assertNotIn(str(consumer), comparison)
+
+    def test_report_publication_rejects_junction_escape_but_allows_regular_external_directory(self):
+        context, manifest = self.capture()
+        draft_path = context / "draft.json"
+        draft_path.write_text(json.dumps(self.draft(context, manifest)), encoding="utf-8")
+        outside = self.root / "external-reports"
+        outside.mkdir()
+        report_dir = self.repo / "review-reports"
+        if os.name == "nt":
+            result = subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(report_dir), str(outside)],
+                                    capture_output=True, text=True, check=False)
+            if result.returncode:
+                self.skipTest(f"could not create a junction: {result.stderr or result.stdout}")
+        else:
+            try:
+                report_dir.symlink_to(outside, target_is_directory=True)
+            except OSError as error:
+                self.skipTest(f"could not create a directory symlink: {error}")
+        self.addCleanup(report_dir.rmdir)
+        with self.assertRaisesRegex(ValueError, "symlink or reparse point"):
+            review_report.publish_report(context, draft_path)
+        self.assertEqual([], list(outside.iterdir()))
+
+        external = self.root / "regular-external-reports"
+        external.mkdir()
+        context, manifest = self.capture()
+        draft_path = context / "draft.json"
+        draft_path.write_text(json.dumps(self.draft(context, manifest)), encoding="utf-8")
+        published = review_report.publish_report(context, draft_path, external)
+        self.assertEqual(external, published.parent)
+        self.assertEqual([published], list(external.iterdir()))
 
     def test_markdown_preserves_all_findings_and_native_priorities(self):
         context, manifest = self.capture()

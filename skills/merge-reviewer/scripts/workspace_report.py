@@ -1252,7 +1252,11 @@ def publish(context, draft, manifest, report_dir, *, timeout=180.0, on_stage=Non
     head = seed["sources"]["head"]["ref"]
     require(isinstance(base, str) and SHA.fullmatch(base)
             and isinstance(head, str) and SHA.fullmatch(head), "report name requires full branch commit SHAs")
-    report_dir = Path(report_dir or Path(seed["path"]) / "review-reports").expanduser().resolve()
+    default_report_dir = not report_dir
+    repo_root = Path(seed["path"]).expanduser().resolve(strict=True)
+    allowed_root = repo_root if default_report_dir else None
+    requested_report_dir = repo_root / "review-reports" if default_report_dir else report_dir
+    report_dir = report_publication.checked_directory(requested_report_dir, allowed_root)
     require(not report_dir.is_relative_to(context.resolve()), "report directory cannot be inside owned temporary context")
     published_at = datetime.now(timezone.utc)
     # Validation already materialized excerpts. Only the pure formatter is
@@ -1261,7 +1265,7 @@ def publish(context, draft, manifest, report_dir, *, timeout=180.0, on_stage=Non
         content = render(result, manifest).encode("utf-8")
     except Exception as exc:
         raise ReportRenderError(f"{type(exc).__name__}: {exc}") from exc
-    with report_publication.staged_report(report_dir, content) as stage:
+    with report_publication.staged_report(report_dir, content, allowed_root=allowed_root) as stage:
         for offset in range(1000):
             timestamp = (published_at + timedelta(microseconds=offset)).strftime("%Y%m%dT%H%M%S%fZ")
             output = report_dir / f"merge-review-{timestamp}-{base[:8]}-{head[:8]}.md"
@@ -1272,7 +1276,7 @@ def publish(context, draft, manifest, report_dir, *, timeout=180.0, on_stage=Non
                 on_stage_receipt(output, report_receipt.create(stage.read_bytes().decode("utf-8"),
                                  review_outcome=report_receipt.summarize_review(result)))
             try:
-                report_publication.commit_report(stage, output)
+                report_publication.commit_report(stage, output, allowed_root=allowed_root)
             except FileExistsError:
                 continue
             return output

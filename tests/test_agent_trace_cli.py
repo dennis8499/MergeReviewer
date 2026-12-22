@@ -39,7 +39,7 @@ class AgentTraceTests(unittest.TestCase):
             result, event = self.invoke(root, "def main(argv):\n    raise RuntimeError('fixture failure')\n")
             self.assertEqual(1, result.returncode)
             self.assertEqual(result.returncode, event["exit_code"])
-            self.assertIn("fixture failure", (root / "audit" / "cli" / "001-stderr.txt").read_text())
+            self.assertIn("fixture failure", (root / "audit" / "cli" / "001-stderr.txt").read_text(encoding="utf-8"))
             self.assertGreater(event["stderr_bytes"], 0)
 
     def test_unavailable_rows_are_not_counted_as_search_reuse(self):
