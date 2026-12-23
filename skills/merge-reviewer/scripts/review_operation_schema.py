@@ -7,16 +7,17 @@ ARGUMENTS = {
     "patch": {"repo", "path", "line_start", "line_end"},
     "register-contract": {"contract"},
     "search": {"query", "repo", "source", "contract", "change_id"},
+    "dependency-web-search": {"items"},
     "author": {"expected_draft_sha256", "expected_checkpoint_revision", "updates", "checkpoint"},
     "view": {"artifact", "pointer", "offset", "page_size", "string_offset"},
 }
-REQUIRED = {"read": {"repo", "path"}, "instructions": {"repo"},
+REQUIRED = {"read": {"repo", "path"}, "instructions": {"repo"}, "dependency-web-search": set(),
             "inventory": set(), "patch": {"repo", "path"}, "register-contract": {"contract"},
             "search": {"query"}, "author": {"expected_draft_sha256", "updates"}, "view": {"artifact"}}
 TYPES = {"line_start": "integer", "line_end": "integer", "around_line": "integer",
          "context_lines": "integer", "offset": "integer", "page_size": "integer",
          "string_offset": "integer", "expected_checkpoint_revision": "integer",
-         "updates": "object", "checkpoint": "object", "hunk": "object"}
+         "updates": "object", "checkpoint": "object", "hunk": "object", "items": "array[object]"}
 
 
 def author_update_schema():
@@ -47,8 +48,8 @@ def author_update_schema():
         "origin": {"enum": list(ASSESSMENT_ORIGINS)}, "outcome": {"enum": list(ASSESSMENT_OUTCOMES)},
         "trigger": text, "finding_id": text, "version_independent": {"type": "boolean"},
         "web_search_unavailable_reason": {"type": "string", "minLength": 1,
-            "description": "Reason Web Search was unavailable for this public package. Use fixed local evidence."},
-        "search_ids": texts, **{key: evidence for key in ASSESSMENT_EVIDENCE},
+            "description": "Legacy fallback only. For v6 online public packages, missing Web Search requires pending."},
+        "search_ids": texts, "web_evidence_ids": texts, **{key: evidence for key in ASSESSMENT_EVIDENCE},
         "sources": {"type": "array", "items": {"type": "object", "required": ["url", "kind", "scope"],
                     "properties": {"url": text, "kind": {"enum": list(UPSTREAM_SOURCE_KINDS)}, "scope": text}}},
     }, "description": "Required for reviewed packages under review-agent/v3 and later. From v4, affected packages require usage evidence and local conclusions also need distinct behavior_evidence. Pending candidates may save partial evidence."}
@@ -137,6 +138,7 @@ def describe(operation=None):
                 "ref": "<fixed SHA>", "path": "app.py", "line_start": 18, "line_end": 19},
             "search_terms": [{"query": "amountCents", "reason": "Changed field"}]}},
         "search": {"query": "amountCents", "repo": ["repo-000"], "change_id": "<captured change ID>"},
+        "dependency-web-search": {},
         "author": {"expected_draft_sha256": "<current draft SHA-256>", "updates": {
                        "summary": "<judgment after reading the necessary fixed evidence>",
                        "coverage": [{"change_id": "CH-0001", "status": "reviewed", "reason": "<actual comparison>",
@@ -163,6 +165,10 @@ def describe(operation=None):
                             update_schema=author_update_schema(),
                             checkpoint_fields=["completed_operation_ids", "unread_evidence", "open_questions", "next_action", "paging"],
                             paging_requires="expected_checkpoint_revision from status, or 0 before first checkpoint")
+        if kind == "dependency-web-search":
+            fields["items"]["note"] = ("Omit to run all automatically identified lookups. For a file candidate "
+                "provide candidate_id, package, before_version and/or after_version. For new usage provide change_id, "
+                "line, ecosystem, package, version and a captured declaration path. No free-form queries or URLs.")
         if kind == "view":
             contract["note"] = "Use native view --requests-file for paging; this schema preserves the historical step operation."
         contracts[kind] = contract

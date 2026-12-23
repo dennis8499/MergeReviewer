@@ -416,7 +416,7 @@ class MarkerTests(unittest.TestCase):
     def test_format_guard_applies_to_verified_evidence_policies(self):
         for version in review_policy.SUPPORTED_VERSIONS:
             manifest = {"review_policy": {"version": version, "search_format": "unknown"}}
-            if version in (review_policy.EVIDENCE_VERSION, review_policy.COVERAGE_VERSION):
+            if version in (review_policy.EVIDENCE_VERSION, review_policy.COVERAGE_VERSION, review_policy.WEB_VERSION):
                 with self.assertRaises(review_policy.SearchFormatError):
                     review_policy.require_supported_evidence(manifest)
             else:

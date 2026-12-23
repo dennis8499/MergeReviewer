@@ -6,7 +6,7 @@ Session 命令使用安裝套件的 `scripts/review_session.py`。工作台沿�
 
 PowerShell 以 `Get-Content -Raw -Encoding UTF8 -LiteralPath $file` 讀取文件。遇到 `launch.git-ownership`，依[確切路徑修復](review-rules.md#確切-repo-的-ownership-修復)核對執行身分及工作區。工作台回報 `launch.runtime-not-writable` 時核對拒絕寫入的路徑，修復權限後沿用原輸入檔、摘要與 request。
 
-自 v4 起將搜尋格式 `git-grep-z/v1` 固定在 `review_policy.search_format`，重播時沿用擷取時的解碼規則。新版 v5 在 `review_policy.capture_format` 保存 `review-coverage/v2`。缺少此標記的開發版 v5 請求須用原套件續作或重新擷取。若收到 `use-original-helper`，請保留舊請求，不要修改 manifest 或混用不同格式的紀錄。
+自 v4 起將搜尋格式 `git-grep-z/v1` 固定在 `review_policy.search_format`，重播時沿用擷取時的解碼規則。v5 起在 `review_policy.capture_format` 保存 `review-coverage/v2`。缺少此標記的開發版 v5 請求須用原套件續作或重新擷取。若收到 `use-original-helper`，請保留舊請求，不要修改 manifest 或混用不同格式的紀錄。
 
 ~~~powershell
 python "<skill-dir>/scripts/review_session.py" start --workspace "<root>" --project "<Repo>" --base main --head feature/review --runtime-root "<runtime>" --draft-format compact
@@ -16,7 +16,9 @@ python "<skill-dir>/scripts/review_session.py" start --workspace "<root>" --proj
 
 單 Repo 可將 `--workspace` 和 `--project` 都指向 Git 根目錄。多根工作區加 `--workspace-file`。runtime 放在 Repo 外，Windows 報路徑過長時改用較短路徑。短分支名用本機 ref，遠端名觸發同步。離線用 `--no-fetch`，重同步用 `--refresh`。
 
-v5 的 `coverage_ref` 是必要行段的分頁入口。`file_summaries` 提示大型、產生或套件檔案，仍可依原有讀取流程取得全文。`check` 不呼叫 Git，`finish` 會重新驗證固定版本、實際行號與搜尋結果。
+`review-agent/v6` 的 `start` 固定 `web_search_plan`。照常執行完整的 `initial_hunk_reads_file` 或 `initial_reads_file`。有公開版本時，首批 step 的 `dependency-web-search` 在隔離目錄啟動查詢專用的 Codex CLI，會增加模型用量。只執行 `start` 不會對外搜尋。查看操作結果中的 `web_search_evidence`，補查與填寫方式見[套件查核](dependency-review.md)。續作沿用本次紀錄。發布後 `status --summary` 的 `review_outcome.dependency_summary.web_search` 列版本數，完整 `status` 另含 `web_search_evidence` 和 `web_search_sha256`。舊收據缺紀錄時無從判定是否搜尋。
+
+v5 起的 `coverage_ref` 是必要行段的分頁入口。`file_summaries` 提示大型、產生或套件檔案，仍可依原有讀取流程取得全文。`check` 不呼叫 Git，`finish` 會重新驗證固定版本、實際行號與搜尋結果。
 
 ### 比較已發布的審查
 

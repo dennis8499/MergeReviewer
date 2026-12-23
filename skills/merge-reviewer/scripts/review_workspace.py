@@ -1170,6 +1170,9 @@ def build(args, api) -> dict:
     if getattr(args, "_comparison_base", None):
         manifest["comparison_base"] = args._comparison_base
     manifest["dependency_candidates"] = review_dependencies.candidates(context, manifest, api)
+    if review_policy.requires_web_evidence(manifest):
+        import review_web
+        manifest["web_search_plan"] = review_web.capture(context, manifest, api)
     review_policy.capture(context, manifest)
     manifest["capture_completed_at"] = datetime.now(timezone.utc).isoformat()
     save(context, manifest)
@@ -1747,6 +1750,10 @@ def ordered_step(context, manifest, operations, api, *, on_progress=None, commit
                                   line_start=args.get("line_start"), line_end=args.get("line_end"),
                                    around_line=args.get("around_line"), context_lines=args.get("context_lines", 20),
                                    hunk=args.get("hunk"))
+                elif kind == "dependency-web-search":
+                    import review_web
+                    require(set(args) <= {"items"}, "unknown dependency lookup argument")
+                    result = review_web.execute(context, manifest, args.get("items", []), api)
                 elif kind == "register-contract":
                     require(set(args) == {"contract"}, "register-contract needs contract")
                     result = register_contract(context, manifest, args["contract"], api, cache=content)
@@ -1830,7 +1837,7 @@ def main(argv=None):
             stream.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("read", "search", "batch-read", "batch-search", "inventory", "view",
-                                           "register-contract", "batch-register-contract", "instructions"))
+                                           "register-contract", "batch-register-contract", "instructions", "dependency-web-search"))
     parser.add_argument("--context-dir", type=Path, required=True)
     parser.add_argument("--repo", action="append")
     parser.add_argument("--source")
@@ -1863,7 +1870,7 @@ def main(argv=None):
 
 
 def _execute(args, context, api):
-    mutation = args.command in ("search", "batch-search", "register-contract", "batch-register-contract")
+    mutation = args.command in ("search", "batch-search", "register-contract", "batch-register-contract", "dependency-web-search")
     with review_runtime.writer(context, args.git_timeout) if mutation else nullcontext():
         manifest = load(context)
         if mutation:
@@ -1882,6 +1889,10 @@ def _execute(args, context, api):
                 saved = review_runtime.select_searches(saved, args.search_id)
             value = review_runtime.page(saved, context,
                                         size=args.page_size, offset=args.offset, artifact=args.artifact)
+        elif args.command == "dependency-web-search":
+            import review_web
+            requests = json.loads(args.requests_file.read_text(encoding="utf-8-sig")) if args.requests_file else []
+            value = review_web.execute(context, manifest, requests, api)
         elif args.command in ("batch-read", "batch-search", "batch-register-contract"):
             require(args.requests_file, f"{args.command} needs --requests-file")
             requests = json.loads(args.requests_file.read_text(encoding="utf-8-sig"))

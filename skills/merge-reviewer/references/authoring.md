@@ -10,9 +10,13 @@
 
 支援 `replace_findings` 時，撤回或重新排序用 `updates.replace_findings` 一次送出完整陣列（依嚴重度排列，編號自 F-001 連續）。清空用 `{"replace_findings":[]}`。同筆不能再傳 `findings`，單獨傳 `findings: []` 仍維持既有項目。刪除、改寫或重用已引用的編號時，須同筆明確更新受影響的 `dependency_reviews[].assessment` 或整筆 `package_changes`，重新核對引用。驗證失敗時草稿與 checkpoint 均保留原狀。
 
-新請求使用 `review-agent/v5`。實際重現須在 finding 附 `reproduction`，例如 `{"steps":"執行 pytest tests/test_total.py","environment":"Python 3.14，固定 head","observed":"預期 30，回傳 13"}`。靜態推導用 `code-derived` 並省略該欄。修改先前紀錄時可傳 null 清除。
+新請求使用 `review-agent/v6`。實際重現須在 finding 附 `reproduction`，例如 `{"steps":"執行 pytest tests/test_total.py","environment":"Python 3.14，固定 head","observed":"預期 30，回傳 13"}`。靜態推導用 `code-derived` 並省略該欄。修改先前紀錄時可傳 null 清除。
 
-### v5 的行為與影響
+### 套件證據
+
+`author`、`check`、`finish` 都會核對同一份搜尋紀錄。依[套件查核](dependency-review.md)將每個公開套件的 `web_evidence_ids` 及相符的 `sources` 填在該套件的 `assessment`。原文網址、事件或雜湊不能由草稿自行建立。補查失敗的項目可留給 helper 加入待確認，仍要保存其他缺陷與行為檢查。
+
+### v5 起的行為與影響
 
 業務規則變更在對應 `coverage` 列標記 `behavior_required: true`。文件、純改名或同等重構可省略。`behavior_checks` 和 `comparison_reviews` 都是整份陣列替換。先以 `coverage_ref` 核對必要行段。每個案例引用兩側存在且非空的版本。分支比較用 `merge-base` 和 `head`，整合差異用 `head` 和 `merge-preview`。同一個 ref 可用同路徑別名。實際重現另附 `reproduction`。
 

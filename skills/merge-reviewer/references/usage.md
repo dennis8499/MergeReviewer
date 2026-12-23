@@ -2,7 +2,7 @@
 
 ## 安裝
 
-需要 Python 3.10 以上、Git 和 Codex。合併預覽使用支援 `git merge-tree --write-tree` 的 Git。下載 [GitHub Releases](https://github.com/dennis8499/MergeReviewer/releases) 的完整 ZIP，或在原始碼根目錄封裝：
+需要 Python 3.10 以上、Git 和 Codex。v6 線上查核會額外使用已登入並支援 `codex --search exec --json` 的 CLI 和模型用量。查詢失敗會列待確認。合併預覽使用支援 `git merge-tree --write-tree` 的 Git。下載 [GitHub Releases](https://github.com/dennis8499/MergeReviewer/releases) 的完整 ZIP，或在原始碼根目錄封裝：
 
 ~~~powershell
 $version = (Get-Content -Raw skills/merge-reviewer/VERSION).Trim()

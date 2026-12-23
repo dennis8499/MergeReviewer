@@ -111,10 +111,10 @@ def build_httpx_case(repo, case):
         "app = Starlette(routes=[Route('/health', health)])\n")
     quality_fixture.write(repo, ".github/workflows/test.yml", HTTPX_CI)
     if usage_only:
-        quality_fixture.write(repo, "requirements.txt", "httpx==0.28.0\nstarlette==0.36.3\n")
+        quality_fixture.write(repo, "requirements.txt", "httpx==0.28.0\nstarlette==0.36.3\n--index-url https://pypi.org/simple\n")
     else:
         quality_fixture.write(repo, "test_app.py", HTTPX_TEST)
-        quality_fixture.write(repo, "requirements.txt", "httpx==0.27.2\nstarlette==0.36.3\n")
+        quality_fixture.write(repo, "requirements.txt", "httpx==0.27.2\nstarlette==0.36.3\n--index-url https://pypi.org/simple\n")
     commit_dependency_fixture(repo, "baseline")
     quality_fixture.git(repo, "switch", "-c", "feature/review")
     if usage_only:
@@ -122,7 +122,7 @@ def build_httpx_case(repo, case):
         commit_dependency_fixture(repo, "add endpoint test")
     else:
         starlette = "0.37.2" if case == "dependency-httpx-safe" else "0.36.3"
-        quality_fixture.write(repo, "requirements.txt", f"httpx==0.28.0\nstarlette=={starlette}\n")
+        quality_fixture.write(repo, "requirements.txt", f"httpx==0.28.0\nstarlette=={starlette}\n--index-url https://pypi.org/simple\n")
         commit_dependency_fixture(repo, "update dependencies")
 
 

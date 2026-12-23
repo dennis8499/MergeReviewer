@@ -1,8 +1,10 @@
 # Codex Code Review 準則
 
-`review-agent/v5` 依 OpenAI Codex 的審查規則判定缺陷，使用 MergeReviewer 的固定證據與報告。續作使用本次請求已固定的規則。[OpenAI Codex 原生審查準則](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/prompts/templates/review/rubric.md)
+`review-agent/v6` 依 OpenAI Codex 的審查規則判定缺陷，使用 MergeReviewer 的固定證據與報告。續作使用本次請求已固定的規則。[OpenAI Codex 原生審查準則](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/prompts/templates/review/rubric.md)
 
 ## 缺陷與證據
+
+- 公開套件異動要逐一核對固定版本與本次 Web Search 事件。執行首批 step，依套件查核指引登記檔案候選及新用法。線上查核須引用各版已開啟的官方原文與證據 ID，對照固定呼叫端。只查到最低宣告、來源不明、未搜尋或未開到原文均要保留待確認。私有、本機、`--no-fetch` 使用固定本機證據，禁止外查。
 
 - 讀完必要差異、適用指示、呼叫端與測試。列出每個由本次變更引入、可由作者修正，且對正確性、效能、安全性或可維護性有實質影響的缺陷。逐項確定合法輸入、受影響的路徑及環境。既有問題、刻意變更及無法證實的推測留在審查說明。
 - 比較 `base` 與乾淨的 `merge-preview`。預覽缺失或衝突時沿實際比較 `diff_base → head`，保留該預覽缺口及所需的 merge-parent 證據。公開 API 的既有契約與合法輸入可支持影響判定。

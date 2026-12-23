@@ -24,10 +24,10 @@ $merge-reviewer 審查 OrderService 的 main 與 feature/payment
 ## 審查與報告
 
 - **範圍。** 單 Repo 檢查該 Repo 的差異及相關呼叫端。多 Repo 沿 API、事件、資料和套件契約查證受影響的消費端。[契約邊界](skills/merge-reviewer/references/contract-boundaries.md)
-- **套件。** 按生效版本及平台檢查編譯、相依還原與執行。允許連網時以 Web Search 開啟官方上游資料，將觸發條件對照固定呼叫端或 CI。`--no-fetch` 使用本機證據。[套件查核](skills/merge-reviewer/references/dependency-review.md)
+- **套件。** 按生效版本及平台檢查編譯、相依還原與執行。首批 step 透過獨立 Codex CLI 對已確認公開的版本執行 Web Search，另計模型用量。核對搜尋和官方原文事件後，將觸發條件對照固定呼叫端或 CI。搜尋失敗保留待確認。`--no-fetch` 使用本機證據。[套件查核](skills/merge-reviewer/references/dependency-review.md)
 - **交付。** 報告存於選定 Repo 的 `review-reports/`，列出固定分支、優先程度、差異行、影響與缺口。用 request ID 續作或查詢發布結果。[操作指引](skills/merge-reviewer/references/session-workflow.md) · [報告格式](skills/merge-reviewer/references/report-style.md)
 
-新請求使用 `review-agent/v5`。審查者要核對文字差異行，針對業務邏輯記錄同一輸入在兩版的結果。`status --summary` 可查問題數量、覆蓋、套件與跨 Repo 影響。需比較前次結果時，在 `start` 加 `--compare-with <已發布的 request ID>`。舊請求沿用擷取時的規則。[v0.29.1 版本說明](docs/releases/v0.29.1.md)
+新請求使用 `review-agent/v6`。審查者要核對文字差異行，針對業務邏輯記錄同一輸入在兩版的結果。`status --summary` 可查問題數量、覆蓋、套件與跨 Repo 影響。需比較前次結果時，在 `start` 加 `--compare-with <已發布的 request ID>`。舊請求沿用擷取時的規則。[v0.29.1 版本說明](docs/releases/v0.29.1.md)
 
 ## 驗證
 

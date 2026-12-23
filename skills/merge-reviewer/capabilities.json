@@ -21,6 +21,7 @@
     "replace_findings": true,
     "verified_evidence_v4": true,
     "verified_coverage_v5": true,
+    "verified_dependency_web_search": true,
     "target_anchor_precheck": true,
     "nuget_restore_guide": true,
     "search_scope_details": true,

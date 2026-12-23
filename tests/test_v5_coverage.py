@@ -58,7 +58,8 @@ class ConsistencyTests(unittest.TestCase):
         old = {"review_policy": {"version": "review-agent/v4", "search_format": review_policy.SEARCH_FORMAT}}
         self.assertTrue(review_policy.requires_verified_evidence(old))
         self.assertFalse(review_policy.requires_coverage(old))
-        self.assertEqual("review-agent/v5", review_policy.VERSION)
+        self.assertTrue(review_policy.requires_coverage({"review_policy": {"version": "review-agent/v5"}}))
+        self.assertEqual("review-agent/v6", review_policy.VERSION)
 
 
 class CoverageFixture(ReviewFixture):

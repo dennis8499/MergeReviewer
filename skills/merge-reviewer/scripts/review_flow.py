@@ -434,7 +434,7 @@ def status(root, identifier, *, summary=False, expected_input_digest=None):
             draft = coordination.read_json(draft_file)
         except (OSError, ValueError):
             draft = {}
-        pending = remaining(draft, manifest)
+        pending = remaining(draft, manifest, context)
         result["resume"] = {"selected_repo": manifest["selected_repo"],
                             "repositories": repo_index(manifest),
                             "required_coverage": manifest["required_coverage"],
@@ -653,6 +653,9 @@ def initial_read_requests(manifest):
     # Start returns these fixed artifacts so the first helper round can read
     # the diff and applicable instructions alongside source files.
     add_request("instructions", repo=repo["id"])
+    if manifest.get("dependency_no_fetch") is False and any(
+            t["state"] == "public" for t in manifest.get("web_search_plan", [])):
+        add_request("dependency-web-search")
     for patch in repo.get("patches", []):
         add_request("patch", repo=repo["id"], path=patch)
 
@@ -729,6 +732,9 @@ def operation_preflight(operations, manifest=None, line_counts=None):
                     "pointer": base + "/" + name.replace("~", "~0").replace("/", "~1"),
                     "operation_id": identifier, "error": message}
         args = {key: value for key, value in operation.items() if key not in ("id", "op")}
+        if kind == "dependency-web-search" and not isinstance(args.get("items", []), list):
+            return {"next_index": index, "code": "authoring.invalid-operation-argument",
+                    "pointer": base + "/items", "operation_id": identifier, "error": "items must be an array"}
         if kind == "read" and "hunk" in args:
             from review_workspace import validate_read_request
             try:
@@ -964,9 +970,12 @@ def git_metrics_after(metrics, phase, activity):
     return result
 
 
-def remaining(draft, manifest=None):
+def remaining(draft, manifest=None, context=None):
     if not isinstance(draft, dict):
         return {}
+    if context is not None and manifest is not None:
+        import review_web
+        manifest, draft = review_web.prepare(context, manifest, draft)
     def rows(field):
         value = draft.get(field, [])
         return [row for row in value if isinstance(row, dict)] if isinstance(value, list) else []
@@ -994,6 +1003,8 @@ def diagnostics(draft, manifest, context=None, line_counts=None):
     try:
         if context is not None:
             draft = review_authoring.expand(draft, manifest, context)
+            import review_web
+            manifest, draft = review_web.prepare(context, manifest, draft)
         return review_diagnostics.inspect(draft, manifest, line_counts=line_counts)
     except review_authoring.AuthoringError as exc:
         return {"errors": exc.errors, "gaps": [], "ready_for_finish": False, "publication_readiness": "repair-draft",
@@ -1091,7 +1102,7 @@ def _check_once(root, identifier):
                 **snapshot, "publication_readiness": "repair-draft",
                 "ready_for_finish": False, "evidence_verified": False, "git_commands": 0}, 3
     value = diagnostics(draft, manifest, context, job.get("line_counts"))
-    pending = remaining(draft, manifest)
+    pending = remaining(draft, manifest, context)
     result = {"request_id": identifier, "context_retained": True, "remaining_counts": remaining_counts(pending),
               **snapshot, **value}
     if "dependencies" in pending:
@@ -1276,6 +1287,7 @@ def start(args):
                   "state": "ready", "context_dir": str(context), "draft_path": str(context / "draft.json"),
                   "tool_identity": job["tool_identity"], "no_fetch": inputs["no_fetch"],
                   "review_policy": manifest["review_policy"], "dependency_candidates": manifest["dependency_candidates"],
+                  "web_search_plan": manifest.get("web_search_plan", []),
                  "selected_repo": manifest["selected_repo"], "repositories": repo_index(manifest),
                  "contract_scope_policy": manifest.get("contract_scope_policy"),
                  "required_coverage": manifest["required_coverage"],
@@ -1287,7 +1299,8 @@ def start(args):
                  "network_activity": manifest["network_activity"], "sync_activity": manifest.get("sync_activity", []),
                  "pack_cache_hits": active.pack_hits,
                  "step": {"requests_file": "UTF-8 JSON array; every operation needs id and op",
-                          "operations": ["read", "instructions", "inventory", "patch", "register-contract", "search", "view"],
+                          "operations": ["read", "instructions", "inventory", "patch", "register-contract", "search", "view",
+                                         "dependency-web-search"],
                           "read": {"id": "read-1", "op": "read", "repo": selected["id"], "source": "head",
                                    "path": "<fixed relative path>", "around_line": 1, "context_lines": 20},
                           "contract": {"id": "<unique C-id>", "root": "<one required_coverage row>",

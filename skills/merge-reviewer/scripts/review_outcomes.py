@@ -249,12 +249,17 @@ def assess(draft, manifest, evidence, involved, error, *, anchors=None):
 
 def summary(result):
     dependencies = result.get("dependency_reviews", [])
+    web = {}
+    if result.get("web_search_evidence") is not None:
+        import review_web
+        web["web_search"] = {**review_web.summary(result["web_search_evidence"]),
+                             "offline": result.get("web_search_offline", False)}
     return {"priority_counts": result["priority_counts"],
             "coverage_summary": {**result["observation"], "total": len(result["coverage"]),
                 "reviewed": sum(r["status"] == "reviewed" for r in result["coverage"]),
                 "behavior_checks": len(result.get("behavior_checks", [])),
                 "gaps": len(result["limitations"])},
-            "dependency_summary": {"total": result["dependency_count"],
+            "dependency_summary": {"total": result["dependency_count"], **web,
                 "reviewed": sum(r["status"] == "reviewed" for r in dependencies),
                 "unchanged": sum(r["status"] == "unchanged" for r in dependencies),
                 "pending": len(result["remaining_dependencies"] or []) + sum(r["status"] == "pending" for r in dependencies)},

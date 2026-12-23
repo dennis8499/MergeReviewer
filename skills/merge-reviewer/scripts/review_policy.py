@@ -12,11 +12,12 @@ OVERRIDE_VERSION = "review-agent/v2"
 ASSESSMENT_VERSION = "review-agent/v3"
 EVIDENCE_VERSION = "review-agent/v4"
 COVERAGE_VERSION = "review-agent/v5"
-VERSION = COVERAGE_VERSION
+WEB_VERSION = "review-agent/v6"
+VERSION = WEB_VERSION
 SEARCH_FORMAT = "git-grep-z/v1"
 CAPTURE_FORMAT = "review-coverage/v2"
 LEGACY_SEARCH_VERSIONS = (LEGACY_VERSION, OVERRIDE_VERSION, ASSESSMENT_VERSION)
-SUPPORTED_VERSIONS = (*LEGACY_SEARCH_VERSIONS, EVIDENCE_VERSION, COVERAGE_VERSION)
+SUPPORTED_VERSIONS = (*LEGACY_SEARCH_VERSIONS, EVIDENCE_VERSION, COVERAGE_VERSION, WEB_VERSION)
 RULES = Path(__file__).resolve().parent.parent / "references" / "review-rules.md"
 INPUT_FIELDS = ("review_policy", "dependency_candidates", "dependency_no_fetch")
 
@@ -36,12 +37,17 @@ def requires_dependency_assessment(manifest):
 
 def requires_verified_evidence(manifest):
     policy = manifest.get("review_policy")
-    return isinstance(policy, dict) and policy.get("version") in (EVIDENCE_VERSION, COVERAGE_VERSION)
+    return isinstance(policy, dict) and policy.get("version") in (EVIDENCE_VERSION, COVERAGE_VERSION, WEB_VERSION)
 
 
 def requires_coverage(manifest):
     policy = manifest.get("review_policy")
-    return isinstance(policy, dict) and policy.get("version") == COVERAGE_VERSION
+    return isinstance(policy, dict) and policy.get("version") in (COVERAGE_VERSION, WEB_VERSION)
+
+
+def requires_web_evidence(manifest):
+    policy = manifest.get("review_policy")
+    return isinstance(policy, dict) and policy.get("version") == WEB_VERSION
 
 
 def require_supported_evidence(manifest):
@@ -64,6 +70,8 @@ def _owner_path(context):
 
 def _input_digest(manifest):
     inputs = {field: manifest[field] for field in INPUT_FIELDS}
+    if requires_web_evidence(manifest):
+        inputs["web_search_plan"] = manifest.get("web_search_plan", [])
     if requires_coverage(manifest):
         inputs["coverage_requirements"] = manifest.get("coverage_requirements")
         inputs["comparison_base"] = manifest.get("comparison_base")

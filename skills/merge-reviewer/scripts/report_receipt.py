@@ -56,6 +56,10 @@ def summarize_review(result):
         import review_coordinator as coordination
         extra = clean(review_outcomes.summary(result))
         extra["comparison_sha256"] = coordination.digest(extra["comparison_index"])
+        if result.get("web_search_evidence") is not None:
+            events = clean([row for row in result["web_search_evidence"] if row["state"] == "public"])
+            extra["web_search_evidence"] = events
+            extra["web_search_sha256"] = coordination.digest(events)
     return clean({"schema": OUTCOME, "outcome_available": True,
                   "review_complete": result["review_complete"], "review_status": result["review_status"],
                   "recommendation": result["recommendation"], "extension_status": result["extension_status"],
@@ -87,6 +91,18 @@ def saved_review(job):
         if (not isinstance(value.get("comparison_index"), dict)
                 or value.get("comparison_sha256") != coordination.digest(value["comparison_index"])):
             raise ValueError("Saved comparison index differs from its publication digest.")
+    dependencies = value.get("dependency_summary")
+    if ("web_search_evidence" in value or "web_search_sha256" in value
+            or isinstance(dependencies, dict) and "web_search" in dependencies):
+        import review_coordinator as coordination
+        import review_web
+        if (not isinstance(value.get("web_search_evidence"), list)
+                or value.get("web_search_sha256") != coordination.digest(value["web_search_evidence"])):
+            raise ValueError("Saved Web Search events differ from their publication digest.")
+        summary = dependencies.get("web_search") if isinstance(dependencies, dict) else None
+        if not isinstance(summary, dict) or any(summary.get(k) != v for k, v in
+                                                review_web.summary(value["web_search_evidence"]).items()):
+            raise ValueError("Saved Web Search counts differ from their publication evidence.")
     return value
 
 

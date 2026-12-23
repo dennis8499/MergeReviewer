@@ -475,6 +475,8 @@ def _validate(draft, manifest, context, api):
     require(manifest.get("required_coverage") == required_coverage(manifest), "changed-path contract differs from captured changes")
     review_policy.verify(context, manifest)
     review_dependencies.verify(context, manifest, api, cache=source_cache)
+    import review_web
+    manifest, draft = review_web.prepare(context, manifest, draft, cache=source_cache)
     expected = {location(c) for c in manifest["required_coverage"]}
     contracts = {}
     contract_manifest = {**manifest, "changed_contracts": []}
@@ -830,6 +832,9 @@ def _validate(draft, manifest, context, api):
         remaining_dependencies = [{"id": gap["id"], "reason": gap["reason"]} for gap in dependency_gaps]
     progress.emit("complete", force=True)
     return {**draft, **outcome, **derived, "coverage": list(coverage.values()), "findings": findings,
+            "web_search_evidence": manifest.get("web_search_evidence", []) if review_policy.requires_web_evidence(manifest) else None,
+            "web_search_offline": manifest.get("dependency_no_fetch") is not False,
+            "usage_candidates": [c for c in manifest.get("dependency_candidates", []) if c.get("usage")],
             "has_verified_summary": review_policy.requires_coverage(manifest), "observation": observation,
             "dependency_count": len(manifest.get("dependency_candidates", [])),
             "priority_counts": counts,
@@ -1067,6 +1072,7 @@ def render(result, manifest):
     lines.extend(f"- 範圍說明：{note}" for note in result.get("scope_notes", []))
     lines.append("")
     candidates = {candidate["id"]: candidate for candidate in manifest.get("dependency_candidates", [])}
+    candidates.update({c["id"]: c for c in result.get("usage_candidates", [])})
     dependency_questions = {}
     if result.get("pending_confirmations"):
         lines.extend(["### 待人工確認", "",
@@ -1110,6 +1116,35 @@ def render(result, manifest):
                   "", "<details>", "<summary>展開完整技術審查紀錄</summary>", "", *comparison])
     if policy := manifest.get("review_policy"):
         lines.extend(["", "### 審查規則", "", f"- {mark(policy['version'])} · SHA-256 {mark(policy['sha256'])}", ""])
+    if candidates and result.get("web_search_evidence") is not None:
+        import review_web
+        web = result["web_search_evidence"]
+        counts = review_web.summary(web)
+        lines.extend(["### 套件 Web Search 查核", ""])
+        if result.get("web_search_offline"):
+            lines.append("僅本機模式，未對外查詢。")
+        else:
+            lines.append(f"應查 {counts['required']} 項，已驗證 {counts['verified']} 項，待確認 {counts['pending']} 項。")
+        records = {r["candidate_id"]: r for r in result.get("dependency_reviews", [])}
+        for entry in web:
+            identifier = entry["candidate_id"]
+            basis = "宣告版本，生效版本待確認" if entry["basis"] == "declared" else "生效版本"
+            status = {"unknown-origin": "來源未確認，未對外查詢", "unknown-version": "版本未確認",
+                      "local": "本機套件，免查"}.get(entry["state"], "已驗證" if entry["verified"] else "待確認")
+            assessment = records.get(identifier, {}).get("assessment") or {}
+            if assessment.get("origin") in ("local", "private"):
+                status = "私有或本機套件，免查"
+            lines.append(f"- {identifier} {mark(entry['package'])} · {mark(entry['version'] or '未知')} "
+                         f"（{basis}） · {status} · {mark(entry['source'])}")
+            if entry.get("web_evidence_id"):
+                lines.append("  - 證據 " + mark(entry["web_evidence_id"]))
+            for attempt in entry["attempts"]:
+                lines.append("  - " + mark(attempt["at"]) + " " + mark(attempt["reason"] or "查核成功"))
+                for event in attempt["queries"]:
+                    lines.append("    - 搜尋 " + mark(cell(event["query"])))
+                for event in attempt["pages"]:
+                    lines.append("    - 官方原文 <" + cell(event["url"]) + ">")
+        lines.append("")
     if candidates:
         records = {row["candidate_id"]: row for row in result.get("dependency_reviews", [])}
         status_labels = {"reviewed": "已查核", "unchanged": "相依未變", "pending": "待人工確認"}

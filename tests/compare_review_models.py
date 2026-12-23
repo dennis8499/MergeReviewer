@@ -134,11 +134,10 @@ def prepare(output, candidate, model, reasoning, cases, *, baseline_skill=None):
 def task(skill, workspace, project, source, runtime, audit, wrapper):
     trace = audit / "helper-trace.jsonl"
     offline = " Use --no-fetch for this request." if source.get("no_fetch") else ""
-    upstream = " Use live Web Search for eligible public packages, following the Skill." if source.get("web_search_enabled") and not offline else ""
     return (
         f"Perform one complete static merge review using the frozen skill at {skill / 'SKILL.md'}. "
         f"Read that skill and necessary references. Workspace: {workspace}; project: {project}; "
-        f"base: {source['base']}; head: {source['head']}. Use compact drafting. Runtime: {runtime}, outside Git.{offline}{upstream} "
+        f"base: {source['base']}; head: {source['head']}. Use compact drafting. Runtime: {runtime}, outside Git.{offline} "
         "Publish the native Traditional Chinese report and verify its receipt. Preserve all tracked source files. "
         "Use one reviewer and keep the review local. Do not run application tests or scripts. "
         "Use fixed source evidence to make your own judgments; tests not run must be reported accurately. "
@@ -201,6 +200,37 @@ def web_search_check(events, oracle):
     return {"passed": passed, "expected": expected, "completed": len(searches), "queries": observed_queries}
 
 
+def receipt_search_check(outcome, oracle, events):
+    """The v6 search process has its own event stream. Audit the sealed publication evidence."""
+    records = outcome.get("web_search_evidence")
+    expected = oracle["web_search_expected"]
+    result = {"passed": False, "expected": expected, "completed": 0, "queries": [], "source": "receipt"}
+    if not isinstance(records, list):
+        return result
+    digest = hashlib.sha256(json.dumps(records, ensure_ascii=False, sort_keys=True,
+                                       separators=(",", ":")).encode()).hexdigest()
+    if outcome.get("web_search_sha256") != digest:
+        return result
+    if not expected:
+        result["passed"] = not records and web_search_check(events, oracle)["passed"]
+        return result
+    for record in records:
+        if not record.get("verified") or not record.get("web_evidence_id") or not record.get("attempts"):
+            return result
+        attempt = record["attempts"][-1]
+        if not any(page.get("event_id") and page.get("url") and page.get("action") in ("open_page", "find_in_page")
+                   for page in attempt.get("pages", [])):
+            return result
+        queries = [q["query"] for q in attempt.get("queries", []) if q.get("event_id")]
+        if not queries:
+            return result
+        result["queries"].extend(queries)
+        result["completed"] += 1
+    result["passed"] = any(all(term.casefold() in q.casefold() for term in oracle["search_terms"])
+                           for q in result["queries"])
+    return result
+
+
 def audit_run(directory, original, frozen_skill, expected_digest, oracle, events=()):
     audit = directory / "audit"
     trace_path = audit / "helper-trace.jsonl"
@@ -252,7 +282,10 @@ def audit_run(directory, original, frozen_skill, expected_digest, oracle, events
     result["tests_not_executed_as_authored"] = draft.get("tests_not_executed", [])
     result["mechanical_check"] = mechanical_check(draft, manifest, finished["review_outcome"], oracle)
     if "web_search_expected" in oracle:
-        search_check = web_search_check(events, oracle)
+        if manifest.get("review_policy", {}).get("version") == "review-agent/v6":
+            search_check = receipt_search_check(finished["review_outcome"], oracle, events)
+        else:
+            search_check = web_search_check(events, oracle)
         result["web_search_check"] = search_check
         if not search_check["passed"]:
             result["mechanical_check"]["passed"] = False

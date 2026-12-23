@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import unittest
+from unittest import mock
 
 from tests.fixtures import ReviewFixture, review_report, workspace
 from tests.support import run_git as git
@@ -191,7 +192,9 @@ class DependencyAssessmentTests(unittest.TestCase):
         self.assertIn("draft.dependency_reviews[0].package_changes[0].after_version", self.errors())
 
 
+@mock.patch.object(review_policy, "VERSION", review_policy.COVERAGE_VERSION)
 class DependencyAssessmentPublicationTests(ReviewFixture):
+    """Requests captured under v5 still allow pre-event upstream and local conclusions."""
     def test_local_public_dependency_can_publish_when_web_search_is_unavailable(self):
         git(self.repo, "switch", "main")
         self.commit("httpx==0.27.2\n", "requirements-dev.txt")

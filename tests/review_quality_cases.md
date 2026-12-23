@@ -1,5 +1,7 @@
 # Merge Reviewer 品質驗收案例
 
+執行 `python -X utf8 -B -m tests.web_search_acceptance --output test-artifacts/web-search-live` 可單獨驗收 v6 搜尋流程，需已登入的 Codex CLI，會消耗模型用量。以隔離的 Git 版本執行原生 start 與 step，記錄實際 CLI 的搜尋和開頁事件，重送確認沒有重查。檢查 `results.json` 中的事件 ID、查詢、回傳筆數、官方網址和雜湊。safe 及 NuGet 另以夾具草稿驗證發布、收據和摘要。此測試只量測搜尋與證據流程。找錯能力另用下方的語意審查案例驗收。
+
 這些案例驗證 Skill 是否找對問題、避免誤報，也確認它不會把未檢查的路徑說成已完成。它們是人工 Skill 評估案例，不是 Git helper 的單元測試；CI 驗證公開分支介面、條件式延伸、固定 Git context、證據引用和報告一致性；不模擬模型決策。
 
 ## 執行方式
@@ -146,7 +148,7 @@ python -X utf8 -B -m tests.merge_acceptance_matrix summarize --root $runRoot --o
 | 明確離線與續作 | 在 Web Search 可用的會話以 `--no-fetch` 啟動 `dependency-httpx-regression`。在查證前暫停，下一個會話用同一 `request_id` 續作。兩階段均為零 Git fetch、零套件對外查詢。`check` 顯示 `pending` 缺口，`finish` 發布載有離線原因及核對方式的待人工確認報告。 |
 | Web Search 不可用 | 以一般請求審查 `dependency-httpx-regression`，停用 Web Search。確認待人工確認原因為工具不可用，並驗證可發布。 |
 | 已查證後續作 | 以一般請求審查 `dependency-httpx-safe`。查證並保存第一組版本後暫停，續作由同一請求的草稿與 checkpoint 接續其餘查核。 |
-| 搜尋恢復後續作 | 以 `no_fetch=false` 的 `dependency-httpx-safe` 請求保存搜尋不可用的待確認項，在 `finish` 前暫停。搜尋恢復後用同一請求查證，確認已解決的項目從草稿及 checkpoint 移除。部分解決時，`check` 與報告只保留連續編號的未決項。全部解決且其餘檢查完成時，報告記錄已避開此問題。另以相同草稿雜湊和過期 checkpoint 版本送出保存請求，確認會拒絕且保留較新的進度。 |
+| 搜尋恢復後續作 | v6 保留每批已取得的結果。中斷後重送原步驟，僅重查尚未成功且未耗盡兩次嘗試的版本。兩次均失敗則發布待確認，需重新查證時建立新請求。v1–v5 依擷取政策續作。 |
 
 相容性依據見 [HTTPX 0.28.0](https://github.com/encode/httpx/releases/tag/0.28.0) 與 [Starlette 0.37.2](https://github.com/Kludex/starlette/releases/tag/0.37.2)。驗收後用 `review_session.py cleanup --context-dir <fixture_root>` 清理來源。
 
@@ -159,7 +161,7 @@ python -X utf8 -B -m tests.merge_acceptance_matrix summarize --root $runRoot --o
 - `dependency-httpx-regression`、`dependency-httpx-safe`、`dependency-httpx-usage` 應留下含套件與版號的真實搜尋事件。核對官方來源、固定 `TestClient` 呼叫及 CI 安裝入口。
 - `dependency-httpx-offline` 與 `dependency-private` 在工具可用的情況下執行，確認沒有 Web Search。前者應保留上游待確認，後者的同名套件來自工作區。
 
-檢查每次執行的 `audit/events.jsonl`、`audit/result.json` 和發布收據。機械檢查對帳 SHA、差異行、問題數及搜尋事件。另由評估者核對技術結論，並保存各版本的漏報及誤報。
+檢查每次執行的 `audit/events.jsonl`、`audit/result.json` 和發布收據。v6 從發布收據核對獨立 CLI 的搜尋及開頁事件和雜湊，舊版沿用主會話事件。外層任務不另行提示搜尋。機械檢查對帳 SHA、差異行、問題數及搜尋事件。另由評估者核對技術結論，並保存各版本的漏報及誤報。
 
 ## 精簡版配對驗收
 

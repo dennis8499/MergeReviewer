@@ -466,6 +466,9 @@ def dependency_review_status(draft, manifest):
             errors.extend(dependency_assessment_errors(row, candidate, place,
                           online=manifest.get("dependency_no_fetch") is False, finding_ids=finding_ids,
                           strict=review_policy.requires_verified_evidence(manifest)))
+        if review_policy.requires_web_evidence(manifest):
+            import review_web
+            errors.extend(review_web.validation_errors(row, candidate, manifest, place))
         if status != "reviewed":
             continue
         method = row.get("method")
