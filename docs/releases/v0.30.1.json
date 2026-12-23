@@ -1,0 +1,9 @@
+{
+  "candidate": "7b02b0043f69b09ea9ada4513fb01a1730b6c289",
+  "dependencies": {},
+  "previousTag": "v0.29.3",
+  "repository": "MergeReviewer",
+  "runId": "20261223T045410Z-02b11f7e",
+  "schema": "workspace-release/v1",
+  "targetVersion": "0.30.1"
+}
