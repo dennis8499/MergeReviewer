@@ -43,8 +43,11 @@ class MergeQualityFixtureTests(unittest.TestCase):
         self.assertTrue((repo / ".git").is_dir())
         self.assertEqual(repo / ".git", Path(git(repo, "rev-parse", "--absolute-git-dir")).resolve())
         self.assertEqual(repo, Path(git(repo, "rev-parse", "--show-toplevel")).resolve())
-        self.assertEqual("httpx==0.27.2\nstarlette==0.36.3", git(repo, "show", "main:requirements.txt"))
-        self.assertEqual(f"httpx==0.28.0\nstarlette=={starlette}", git(repo, "show", "feature/review:requirements.txt"))
+        index = "\n--index-url https://pypi.org/simple"
+        self.assertEqual("httpx==0.27.2\nstarlette==0.36.3" + index,
+                         git(repo, "show", "main:requirements.txt"))
+        self.assertEqual(f"httpx==0.28.0\nstarlette=={starlette}" + index,
+                         git(repo, "show", "feature/review:requirements.txt"))
         self.assertEqual(git(repo, "rev-parse", "main"), git(repo, "rev-parse", "feature/review^"))
 
     def test_dependency_cases_ignore_host_git_signing_and_hooks(self):

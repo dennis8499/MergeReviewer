@@ -47,7 +47,7 @@ class SkillAcceptanceFixtureTests(unittest.TestCase):
         self.assertEqual([], manifest["dependency_candidates"])
         selected = manifest["selected_repo"]
         seed = workspace.repository(manifest, selected)
-        pinned = b"httpx==0.28.0\nstarlette==0.36.3\n"
+        pinned = b"httpx==0.28.0\nstarlette==0.36.3\n--index-url https://pypi.org/simple\n"
         self.assertEqual(pinned, workspace.fixed_bytes(context, seed, "base", "requirements.txt", api))
         self.assertEqual(pinned, workspace.fixed_bytes(context, seed, "head", "requirements.txt", api))
         source = workspace.fixed_bytes(context, seed, "head", "test_app.py", api)
