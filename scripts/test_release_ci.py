@@ -449,5 +449,40 @@ class WorkflowContractTests(unittest.TestCase):
             self.assertIn("scripts/release_notes.py --publication release-publication.json", publish)
 
 
+class ReusableCheckTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("verified_tests", Path(__file__).with_name("verified_tests.py"))
+        cls.runner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.runner)
+
+    def test_only_success_for_the_named_case_is_recorded(self):
+        result = self.runner.ObservedResult(io.StringIO(), True, 0)
+        case = mock.Mock()
+        case.id.return_value = self.runner.CASE
+        result.addSkip(case, "not run")
+        result.addSuccess(mock.Mock())
+        self.assertFalse(result.observed)
+        result.addSuccess(case)
+        self.assertTrue(result.observed)
+
+    def test_preview_accepts_different_zip_metadata_but_requires_identical_contents(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            built = Path(tmp) / "skill.zip"
+            supplied = Path(tmp) / "download" / built.name
+            supplied.parent.mkdir()
+            with zipfile.ZipFile(built, "w") as archive:
+                archive.writestr("skill/VERSION", "1.0.0")
+            with zipfile.ZipFile(supplied, "w", zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr("skill/VERSION", "1.0.0")
+            self.assertNotEqual(built.read_bytes(), supplied.read_bytes())
+            self.runner.verify_payload(built, supplied)
+            for filename in ("skill/VERSION", "extra"):
+                with zipfile.ZipFile(supplied, "w") as archive:
+                    archive.writestr(filename, "1.0.1")
+                with self.assertRaises(ValueError):
+                    self.runner.verify_payload(built, supplied)
+
+
 if __name__ == "__main__":
     unittest.main()

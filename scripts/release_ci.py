@@ -196,6 +196,8 @@ def record(root, repository, cell, directory):
              "run_id": int(os.environ["GITHUB_RUN_ID"]), "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
              "event": os.environ["GITHUB_EVENT_NAME"], "ref": os.environ["GITHUB_REF"],
              "created_at": utcnow().isoformat(), "files": files}
+    if os.environ.get("RELEASE_OBSERVED_CHECK") == "review.own-impact/v1":
+        proof["checks"] = {"review.own-impact/v1": "passed"}
     (directory / "release-proof.json").write_text(json.dumps(proof, sort_keys=True, indent=2) + "\n", encoding="utf-8")
     return proof
 

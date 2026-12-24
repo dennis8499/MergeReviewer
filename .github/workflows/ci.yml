@@ -76,7 +76,7 @@ jobs:
         if: matrix.cell == 'windows-py3.14'
         run: ruff check --config ruff.toml skills/merge-reviewer/scripts scripts
       - name: Run the complete unit suite
-        run: python -X utf8 -B -m unittest discover -s tests -v
+        run: python -X utf8 -B scripts/verified_tests.py
       - name: Run all automated behavior scenarios
         run: python -X utf8 -B -m behave tests/features --tags="not @human-acceptance"
       - name: Build canonical standalone Skill package
@@ -94,6 +94,16 @@ jobs:
           path: .release-ci/${{ matrix.cell }}/*
           retention-days: 14
           include-hidden-files: true
+          if-no-files-found: error
+      - name: Share the canonical check receipt without reuploading packages
+        if: matrix.cell == 'windows-py3.14' && github.event_name == 'push'
+        uses: actions/upload-artifact@v7
+        continue-on-error: true
+        with:
+          name: release-evidence-${{ github.sha }}-${{ github.run_attempt }}
+          path: .release-ci/${{ matrix.cell }}/release-proof.json
+          include-hidden-files: true
+          retention-days: 14
           if-no-files-found: error
 
   publish:
